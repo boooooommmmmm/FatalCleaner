@@ -4,11 +4,11 @@
 
 ## 当前状态
 
-截至 2026-10-08，已发布版本为 **v0.25.1**。本轮修复了 v0.25.0 发布后复审发现的两项清理保护问题（其他用户与无归属的隔离记录可能被自动维护淘汰、.NET 构建产物恢复旧勾选），详见 [v0.25.1 发布说明](docs/releases/发布说明-v0.25.1.md)。v0.25.0 优先修复了开发依赖误清理问题，并加入 .NET 构建产物预览与程序更新缓存管理，详见 [v0.25.0 发布说明](docs/releases/发布说明-v0.25.0.md)。一键优化首页、系统清理、残留与注册表检查、隔离区、系统工具和自动更新等功能已实现。发布时本地 780 项测试通过，发布包与公开更新清单已验证；真实管理员 / SYSTEM 升级、多用户、断电恢复和 ARM64 仍需专门验收。
+截至 2026-12-15，已发布版本为 **v0.26.0**：新增“AI agent / harness 清理”页，清理后没清完的项目显示实际剩余占用，详见 [v0.26.0 发布说明](docs/releases/发布说明-v0.26.0.md)。上一版 v0.25.1 修复了 v0.25.0 发布后复审发现的两项清理保护问题（其他用户与无归属的隔离记录可能被自动维护淘汰、.NET 构建产物恢复旧勾选），详见 [v0.25.1 发布说明](docs/releases/发布说明-v0.25.1.md)。v0.25.0 优先修复了开发依赖误清理问题，并加入 .NET 构建产物预览与程序更新缓存管理，详见 [v0.25.0 发布说明](docs/releases/发布说明-v0.25.0.md)。一键优化首页、系统清理、残留与注册表检查、隔离区、系统工具和自动更新等功能已实现。发布时本地 780 项测试通过，发布包与公开更新清单已验证；真实管理员 / SYSTEM 升级、多用户、断电恢复和 ARM64 仍需专门验收。
 
-入口：[文档索引](docs/README.md) · [当前状态](docs/当前状态.md) · [后续开发计划](docs/后续开发计划.md) · [发布流程](docs/发布流程.md) · [v0.25.1 发布验收](docs/releases/发布验收-v0.25.1.md)。
+入口：[文档索引](docs/README.md) · [当前状态](docs/当前状态.md) · [后续开发计划](docs/后续开发计划.md) · [发布流程](docs/发布流程.md) · [v0.26.0 发布验收](docs/releases/发布验收-v0.26.0.md)。
 
-[单文件免安装版](docs/单文件免安装与升级兼容-2026-10-07.md)已发布：新用户只需 `FatalCleaner.exe`；旧用户继续从原 `CleanSweep.exe` 通过兼容 ZIP 更新，沿用数据、快捷方式与服务。两种附件均可在 [GitHub Release](https://github.com/boooooommmmmm/FatalCleaner/releases/tag/v0.25.1) 下载。
+[单文件免安装版](docs/单文件免安装与升级兼容-2026-10-07.md)已发布：新用户只需 `FatalCleaner.exe`；旧用户继续从原 `CleanSweep.exe` 通过兼容 ZIP 更新，沿用数据、快捷方式与服务。两种附件均可在 [GitHub Release](https://github.com/boooooommmmmm/FatalCleaner/releases/tag/v0.26.0) 下载。
 
 v0.25.0 起加入开发依赖保护：已识别的 NuGet、Maven、Gradle、Cargo 等依赖仓库、部分运行环境和工具链不会被清理，也不能通过移动父目录绕过；开发缓存至少需要手动确认，且每次扫描后重新勾选。事故经过、依赖恢复与防护边界见 [NuGet 依赖误清理事故与防护](docs/NuGet依赖误清理事故与防护-2026-10-08.md)。仍在使用旧版 EXE 的用户需要升级后才获得这些保护。
 
@@ -78,7 +78,7 @@ dotnet run --project src/CleanSweep.App
 ```powershell
 powershell -NoProfile -File tools/verify.ps1 -Configuration Release
 # 可选：同时核对本地发布目录的安装清单、二进制版本和 ZIP 的签名/大小/哈希
-powershell -NoProfile -File tools/verify.ps1 -Configuration Release -PackageDir publish/win-x64-0.25.1 -ReleaseZip publish/FatalCleaner-win-x64-0.25.1.zip
+powershell -NoProfile -File tools/verify.ps1 -Configuration Release -PackageDir publish/win-x64-0.26.0 -ReleaseZip publish/FatalCleaner-win-x64-0.26.0.zip
 ```
 
 结果保存在 `artifacts/verification/<配置>/`（JSON 摘要和 TRX）。GitHub Actions 对 push / pull_request 使用相同入口运行 Debug、Release，两端均只用公钥验签。验证不读取私钥或发布令牌，不安装服务，也不发布版本；真实管理员/SYSTEM 场景仍需虚拟机验收。
