@@ -392,6 +392,7 @@ public sealed partial class CleanPageViewModel : ObservableObject
             var incomplete = new HashSet<string>(StringComparer.Ordinal);
             var serviceMessages = new List<string>();
             long serviceBytes = 0;
+            bool serviceAttempted = false;
             try
             {
                 if (localItems.Count > 0)
@@ -401,6 +402,7 @@ public sealed partial class CleanPageViewModel : ObservableObject
 
             if (serviceItems.Count > 0 && !report.Cancelled)
             {
+                serviceAttempted = true;
                 Status = $"正在通过提权服务清理 {serviceItems.Count} 项…";
                 var result = await _s.Elevation.RunViaServiceAsync(serviceItems.Select(i => i.Item).ToList(), ct);
                 serviceMessages = result.Messages;
@@ -409,43 +411,34 @@ public sealed partial class CleanPageViewModel : ObservableObject
                 serviceIssues = result.Issues;
                 report.Cancelled |= result.Cancelled;
             }
+            var reasons = RemainingReasons(report);
+            var results = new Dictionary<ScanItemViewModel, CleanRowResult>(selected.Count);
             foreach (var vm in selected)
             {
-                var complete = serviceItems.Contains(vm) ? serviceOutcomes.GetValueOrDefault(vm.Item.Id)
-                    : report.Outcomes.TryGetValue(vm.Item.Id, out var outcome) && outcome.Complete && !outcome.Untouched;
-                if (!complete) incomplete.Add(vm.Item.Id);
+                var result = RowResult(vm, report, serviceItems, serviceAttempted, serviceOutcomes, reasons);
+                results[vm] = result;
+                if (!result.Complete) incomplete.Add(vm.Item.Id);
             }
 
-            // 按引擎给出的逐条结果更新列表：只有全部文件都成功处理的条目才移除；有失败、有跳过（扫描后变化、白名单）
-            // 或未处理的条目保留并取消勾选，让用户看到哪些没处理完。选择状态以发起时固定的 selected 为准，不读界面当前状态。
-            foreach (var vm in selected)
-            {
-                if (incomplete.Contains(vm.Item.Id))
-                {
-                    vm.IsSelected = false;
-                    continue;
-                }
-                var group = Groups.FirstOrDefault(g => g.Items.Contains(vm));
-                group?.Remove(vm);
-            }
-            foreach (var empty in Groups.Where(g => g.Items.Count == 0).ToList()) Groups.Remove(empty);
-
-            HasResults = Groups.Count > 0;
-            UpdateTotals();
+            // 按引擎给出的逐条结果更新列表：全部清完的条目移除；没清完的保留并取消勾选，
+            // 同时把这一行显示的占用更新为实际剩余，并附上黄色提醒。选择状态以发起时固定的 selected 为准，不读界面当前状态。
+            ApplyCleanResults(selected, results);
 
             var summary = $"{report.FilesQuarantined} 个文件与 {report.DirectoriesQuarantined} 个目录移入隔离区（{Format.Bytes(report.QuarantinedBytes)}，到期或永久删除后释放）";
             if (report.RegistryEntriesRemoved > 0) summary += $"，删除 {report.RegistryEntriesRemoved} 项注册表 / 服务 / 任务（已备份，可在设置中还原）";
             if (report.RegistryEntriesAlreadyAbsent > 0) summary += $"，{report.RegistryEntriesAlreadyAbsent} 项注册表目标已不存在，无需清理（已从列表移除）";
             if (report.FreedBytes > 0) summary += $"，直接释放 {Format.Bytes(report.FreedBytes)}";
             if (report.InUse > 0) summary += $"，{report.InUse} 个文件正在被其他程序使用，这次跳过（关闭相关程序后重新扫描即可）";
-            if (report.Skipped > 0) summary += $"，跳过 {report.Skipped} 个已变化、已不存在或被安全排除的文件（所在项目保留在列表中）";
+            if (report.Skipped > 0) summary += $"，跳过 {report.Skipped} 个已变化、无法确认是否存在或被安全排除的文件";
+            if (report.AlreadyAbsent > 0) summary += $"，{report.AlreadyAbsent} 个已不存在，无需清理";
+            if (incomplete.Count > 0) summary += "；未清完的项目保留在列表中，并标出实际剩余";
             if (report.Failures.Count > 0) summary += $"，{report.Failures.Count} 项失败（仍保留在列表中）";
-            if (serviceItems.Count > 0) summary += $"；提权服务请求 {serviceItems.Count} 项（{Format.Bytes(serviceBytes)}）" + (serviceMessages.Count > 0 ? $"，{serviceMessages.Count} 条问题" : "");
+            if (serviceAttempted) summary += $"；提权服务请求 {serviceItems.Count} 项（{Format.Bytes(serviceBytes)}）" + (serviceMessages.Count > 0 ? $"，{serviceMessages.Count} 条问题" : "");
             summary += $"。耗时 {report.Elapsed.TotalSeconds:0.#} 秒。";
 
             HasReportProblems = incomplete.Count > 0 || report.Failures.Count > 0 || serviceMessages.Count > 0;
             LastReport = summary;
-            Status = incomplete.Count > 0 ? "清理完成，部分项目未完全处理。重新扫描可刷新这些项目的内容。" : "清理完成。";
+            Status = incomplete.Count > 0 ? "清理完成，部分项目未能清完，已在列表中标出剩余。重新扫描可刷新这些项目的内容。" : "清理完成。";
 
             if (report.Cancelled)
             {
@@ -500,6 +493,58 @@ public sealed partial class CleanPageViewModel : ObservableObject
         var group = Groups.FirstOrDefault(g => g.Items.Contains(item));
         group?.Remove(item);
         if (group is { Items.Count: 0 }) Groups.Remove(group);
+        HasResults = Groups.Count > 0;
+        UpdateTotals();
+    }
+
+    /// <summary>每个条目没能清理的原因摘要（按出现次数取前三条），用于行内提醒。</summary>
+    private static Dictionary<string, string> RemainingReasons(CleanReport report)
+    {
+        var byItem = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+        foreach (var f in report.Failures.Concat(report.InUseFiles).Concat(report.SkippedDetails))
+        {
+            if (f.Kind == CleanIssueKind.AlreadyAbsent) continue;
+            if (!byItem.TryGetValue(f.ItemId, out var counts)) byItem[f.ItemId] = counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            counts[f.Reason] = counts.GetValueOrDefault(f.Reason) + 1;
+        }
+        return byItem.ToDictionary(kv => kv.Key,
+            kv => string.Join("；", kv.Value.OrderByDescending(c => c.Value).Take(3)
+                .Select(c => c.Value > 1 ? $"{c.Key} ×{c.Value}" : c.Key)),
+            StringComparer.Ordinal);
+    }
+
+    internal static CleanRowResult RowResult(ScanItemViewModel vm, CleanReport report,
+        IReadOnlyList<ScanItemViewModel> serviceItems, bool serviceAttempted, IReadOnlyDictionary<string, bool> serviceOutcomes,
+        IReadOnlyDictionary<string, string> reasons)
+    {
+        if (serviceItems.Contains(vm))
+            return !serviceAttempted ? CleanRowResult.NotProcessed
+                : serviceOutcomes.GetValueOrDefault(vm.Item.Id) ? CleanRowResult.ServiceDone : CleanRowResult.ServiceIncomplete;
+        // 取消或异常导致没处理：保持扫描时的显示，只取消勾选
+        if (!report.Outcomes.TryGetValue(vm.Item.Id, out var outcome) || outcome.Untouched) return CleanRowResult.NotProcessed;
+        reasons.TryGetValue(vm.Item.Id, out var reason);
+        // 整项在条目级被跳过或失败时引擎只记 1 条，文件集合实际一个都没动
+        var remainingCount = outcome.RemainingCount;
+        if (vm.Item.Kind == ItemKind.FileSet && outcome.Succeeded == 0 && outcome.AlreadyAbsent == 0
+            && remainingCount == 1 && vm.Item.FileCount > 1) remainingCount = vm.Item.FileCount;
+        return new CleanRowResult(true, outcome.Complete, outcome.CleanedBytes, outcome.RemainingBytes,
+            remainingCount, reason, report.Cancelled);
+    }
+
+    /// <summary>
+    /// 把逐项结果应用到列表行：全部清完的移除；没清完的保留并取消勾选，
+    /// 同时把这一行显示的占用更新为实际剩余，并附上黄色提醒。
+    /// </summary>
+    internal void ApplyCleanResults(IReadOnlyList<ScanItemViewModel> selected, IReadOnlyDictionary<ScanItemViewModel, CleanRowResult> results)
+    {
+        foreach (var vm in selected)
+        {
+            var result = results[vm];
+            if (!result.Complete) vm.IsSelected = false;
+            vm.ApplyCleanResult(result);
+            if (result.Complete) Groups.FirstOrDefault(g => g.Items.Contains(vm))?.Remove(vm);
+        }
+        foreach (var empty in Groups.Where(g => g.Items.Count == 0).ToList()) Groups.Remove(empty);
         HasResults = Groups.Count > 0;
         UpdateTotals();
     }

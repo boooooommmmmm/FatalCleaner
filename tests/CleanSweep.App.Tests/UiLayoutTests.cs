@@ -185,6 +185,23 @@ public sealed class UiLayoutTests
         public bool ShowMicrosoftBackground { get; set; }
     }
 
+    [Fact]
+    public void Sidebar_item_wraps_a_long_title_inside_the_sidebar() => WpfTestHost.Run(() =>
+    {
+        // 侧栏宽 212：导航项在这个宽度内排版，长标题要换成两行而不是被截断
+        var host = new ContentControl
+        {
+            ContentTemplate = (DataTemplate)Application.Current.FindResource("Nav.ItemTemplate"),
+            Content = new NavItem { Title = "AI agent / harness 清理", Glyph = "x", Page = new object() },
+        };
+        Layout(host, 212, 400);
+
+        var item = Descendants(host).OfType<RadioButton>().Single();
+        var title = Descendants(host).OfType<TextBlock>().Single(t => t.Text == "AI agent / harness 清理");
+        Assert.True(item.ActualWidth <= 212, $"导航项超出侧栏宽度：{item.ActualWidth}");
+        Assert.True(title.ActualHeight > 24, "长标题应换成两行");
+    });
+
     private static void Layout(FrameworkElement element, int width, int height)
     {
         element.Measure(new Size(width, height));

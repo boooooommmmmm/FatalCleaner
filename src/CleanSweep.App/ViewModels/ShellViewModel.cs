@@ -156,6 +156,7 @@ public sealed partial class ShellViewModel : ObservableObject
                 "在“设置”中添加项目根目录；构建产物默认不勾选，逐文件移入隔离区，请先关闭构建、调试和运行中的项目。",
                 s.CreateDevCacheScanners, DevNote),
         });
+        Add(new NavItem { Group = "清理", Title = "AI agent / harness 清理", Glyph = "", Page = new AgentSpaceViewModel(s) });
         Add(new NavItem
         {
             Group = "清理", Title = "注册表清理", Glyph = "",

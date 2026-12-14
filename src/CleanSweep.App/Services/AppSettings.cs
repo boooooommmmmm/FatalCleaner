@@ -78,6 +78,9 @@ public sealed class AppSettings
     /// <summary>硬件状态页"自动刷新"开关。</summary>
     public bool HardwareAutoRefresh { get; set; }
 
+    /// <summary>AI agent / harness 清理：会话记录保留天数；0 表示不按时间清理会话记录。</summary>
+    public int AgentSessionRetentionDays { get; set; }
+
     public static AppSettings Load(string file)
     {
         AppSettings s = new();
@@ -110,6 +113,8 @@ public sealed class AppSettings
         if (RetentionDays is < 1 or > 365) RetentionDays = 30;
         if (DuplicateMinSizeMb is < 0 or > 1_000_000) DuplicateMinSizeMb = 1;
         if (RegistryBackupRetentionDays is < 7 or > 3650) RegistryBackupRetentionDays = 90;
+        // 界面只提供这几个选项；其他值（例如手改过的设置文件）会让下拉框空白，按"不按时间清理"处理
+        if (AgentSessionRetentionDays is not (0 or 30 or 90 or 180 or 365)) AgentSessionRetentionDays = 0;
     }
 
     public void Save()

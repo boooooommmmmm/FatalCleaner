@@ -133,6 +133,13 @@
                                                                        Visibility="{Binding HasDescription, Converter={StaticResource BoolToVis}}"/>
                                                             <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Secondary}" Margin="0,1,0,0" ToolTip="{Binding Detail}"/>
 
+                                                            <!-- 未能清完：黄色提醒，说明本次已清理多少、还剩多少、为什么 -->
+                                                            <Border Background="#FFF8E1" BorderBrush="{StaticResource Brush.Risk.Confirm}" BorderThickness="3,0,0,0"
+                                                                    CornerRadius="4" Padding="8,4" Margin="0,4,0,0" ToolTip="{Binding CleanNoteDetail}"
+                                                                    Visibility="{Binding HasCleanNote, Converter={StaticResource BoolToVis}}">
+                                                                <TextBlock Text="{Binding CleanNoteText}" Foreground="{StaticResource Brush.Risk.Confirm}" FontSize="12" TextWrapping="Wrap"/>
+                                                            </Border>
+
                                                             <!-- 详情：依据 / 影响 / 恢复方式 / 执行前核对 -->
                                                             <Border Background="{StaticResource Brush.Background}" CornerRadius="6" Padding="10,8" Margin="0,6,0,2"
                                                                     Visibility="{Binding IsDetailOpen, Converter={StaticResource BoolToVis}}">

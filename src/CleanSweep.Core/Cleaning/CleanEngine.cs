@@ -21,8 +21,17 @@ public sealed class ItemOutcome
     public int Failed { get; internal set; }
     public int AlreadyAbsent { get; internal set; }
 
-    /// <summary>没有失败或跳过；还需排除 Untouched，才可从列表移除。</summary>
-    public bool Complete => Failed == 0 && Skipped == 0;
+    /// <summary>本次已移入隔离区（或直接释放）的字节数。</summary>
+    public long CleanedBytes { get; internal set; }
+
+    /// <summary>清理后仍留在原处、这次没能清掉的字节数。已不存在的文件不计。</summary>
+    public long RemainingBytes { get; internal set; }
+
+    /// <summary>清理后仍留在原处、这次没能清掉的文件 / 目录 / 条目数。</summary>
+    public int RemainingCount { get; internal set; }
+
+    /// <summary>没有失败、跳过或剩余（已不存在的文件不算；取消时没处理的文件算剩余）；还需排除 Untouched，才可从列表移除。</summary>
+    public bool Complete => Failed == 0 && Skipped == 0 && RemainingCount == 0;
 
     /// <summary>尚未处理（取消时剩下的条目）。</summary>
     public bool Untouched => Succeeded == 0 && Skipped == 0 && Failed == 0 && AlreadyAbsent == 0;
@@ -50,8 +59,11 @@ public sealed class CleanReport
     /// <summary>清理前已确认不存在的注册表目标数，不计入删除或失败。</summary>
     public int RegistryEntriesAlreadyAbsent { get; set; }
 
-    /// <summary>因扫描后变化、白名单、已不存在等原因跳过的文件 / 目录数（不含正在使用的，见 <see cref="InUse"/>）。</summary>
+    /// <summary>因扫描后变化、白名单、无法确认是否存在等原因跳过的文件 / 目录数（不含正在使用的，见 <see cref="InUse"/>；已不存在的见 <see cref="AlreadyAbsent"/>）。</summary>
     public int Skipped { get; set; }
+
+    /// <summary>其中清理时已不存在、无需清理的文件 / 目录数。不阻止条目从列表移除。</summary>
+    public int AlreadyAbsent { get; set; }
 
     /// <summary>正在被其他程序使用而这次没动的文件 / 目录数。不算失败：关掉占用的程序后重新扫描即可。</summary>
     public int InUse { get; set; }
@@ -170,23 +182,23 @@ public sealed class CleanEngine
                 var blocked = item.PreActions.FirstOrDefault(failedActions.Contains);
                 if (ObsoleteDeveloperSelection(item))
                 {
-                    Skip(report, batchId, item, item.Path, "开发者缓存的安全分级已失效，请重新扫描并手动确认", CleanIssueKind.Changed);
+                    Skip(report, batchId, item, item.Path, "开发者缓存的安全分级已失效，请重新扫描并手动确认", CleanIssueKind.Changed, item.SizeBytes);
                 }
                 else if (item.ModuleId == Residue.OrphanDirectoryScanner.ModuleId && !OrphanStillEligible(item, currentOrphans))
                 {
-                    Skip(report, batchId, item, item.Path, orphanReason, CleanIssueKind.Changed);
+                    Skip(report, batchId, item, item.Path, orphanReason, CleanIssueKind.Changed, item.SizeBytes);
                 }
                 else if (blocked is not null)
                 {
-                    Fail(report, batchId, item, item.Path, $"前置动作失败（{blocked}），跳过以免破坏正在使用的文件");
+                    Fail(report, batchId, item, item.Path, $"前置动作失败（{blocked}），跳过以免破坏正在使用的文件", bytes: item.SizeBytes);
                 }
                 else if (IsExcluded(item))
                 {
-                    Skip(report, batchId, item, item.Path, "项目、规则或目标路径已在白名单");
+                    Skip(report, batchId, item, item.Path, "项目、规则或目标路径已在白名单", bytes: item.SizeBytes);
                 }
                 else if (item.ModuleId == Residue.BuildOutputScanner.ModuleId && !await BuildOutputStillEligible(item, ct).ConfigureAwait(false))
                 {
-                    Skip(report, batchId, item, item.Path, "构建依据、项目范围或进程状态已变化，或无法完成复核；请关闭构建/调试程序后重新扫描", CleanIssueKind.Changed);
+                    Skip(report, batchId, item, item.Path, "构建依据、项目范围或进程状态已变化，或无法完成复核；请关闭构建/调试程序后重新扫描", CleanIssueKind.Changed, item.SizeBytes);
                 }
                 else
                 {
@@ -265,7 +277,7 @@ public sealed class CleanEngine
                 CleanRegistryLike(item, batchId, report);
                 break;
             default:
-                Fail(report, batchId, item, item.Path, $"不支持的条目类型：{item.Kind}");
+                Fail(report, batchId, item, item.Path, $"不支持的条目类型：{item.Kind}", bytes: item.SizeBytes);
                 break;
         }
     }
@@ -320,22 +332,25 @@ public sealed class CleanEngine
     {
         var root = item.Path;
         var touchedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var outcome = report.Outcome(item);
+        int index = 0;
         try
         {
-            foreach (var f in item.Files)
+            for (; index < item.Files.Count; index++)
             {
+                var f = item.Files[index];
                 ct.ThrowIfCancellationRequested();
 
                 // 1. 路径护栏与最新白名单
                 var verdict = _guard.Check(f.Path);
                 if (!verdict.Allowed)
                 {
-                    Fail(report, batchId, item, f.Path, $"护栏拒绝：{verdict.Reason}");
+                    Fail(report, batchId, item, f.Path, $"护栏拒绝：{verdict.Reason}", bytes: f.Size);
                     continue;
                 }
                 if (_whitelist is not null && _whitelist.IsPathExcluded(f.Path))
                 {
-                    Skip(report, batchId, item, f.Path, "已在白名单");
+                    Skip(report, batchId, item, f.Path, "已在白名单", bytes: f.Size);
                     continue;
                 }
 
@@ -346,30 +361,34 @@ public sealed class CleanEngine
                     fi = new FileInfo(f.Path);
                     if (!fi.Exists)
                     {
-                        Skip(report, batchId, item, f.Path, "文件已不存在", CleanIssueKind.AlreadyAbsent);
+                        // 所在卷不可用（可移动盘拔出、网络盘断开）时不能当作已清理，条目要留在列表里
+                        if (IsVolumeUnavailable(f.Path))
+                            Skip(report, batchId, item, f.Path, "所在卷不可用，无法确认文件是否存在，请重新扫描", CleanIssueKind.Changed, f.Size);
+                        else
+                            Skip(report, batchId, item, f.Path, "文件已不存在", CleanIssueKind.AlreadyAbsent);
                         continue;
                     }
                     if (fi.Length != f.Size || fi.LastWriteTimeUtc != f.LastWriteUtc)
                     {
-                        Skip(report, batchId, item, f.Path, "文件在扫描后发生变化", CleanIssueKind.Changed);
+                        Skip(report, batchId, item, f.Path, "文件在扫描后发生变化", CleanIssueKind.Changed, fi.Length);
                         continue;
                     }
                     if (PathGuard.IsReparsePoint(fi.Attributes) || PathGuard.IsCloudPlaceholder(fi.Attributes))
                     {
-                        Skip(report, batchId, item, f.Path, "重解析点或云端占位文件");
+                        Skip(report, batchId, item, f.Path, "重解析点或云端占位文件", bytes: f.Size);
                         continue;
                     }
                 }
                 catch (Exception ex)
                 {
-                    FailException(report, batchId, item, f.Path, ex);
+                    FailException(report, batchId, item, f.Path, ex, f.Size);
                     continue;
                 }
 
                 // 3. 从扫描根到文件之间不得穿过重解析点
                 if (root is not null && PathGuard.AnyAncestorIsReparsePoint(f.Path, root))
                 {
-                    Fail(report, batchId, item, f.Path, "路径中包含重解析点");
+                    Fail(report, batchId, item, f.Path, "路径中包含重解析点", bytes: f.Size);
                     continue;
                 }
 
@@ -378,7 +397,7 @@ public sealed class CleanEngine
                 var physical = _guard.VerifyPhysical(f.Path);
                 if (!physical.Allowed)
                 {
-                    Fail(report, batchId, item, f.Path, physical.Reason!);
+                    Fail(report, batchId, item, f.Path, physical.Reason!, bytes: f.Size);
                     continue;
                 }
 
@@ -388,19 +407,27 @@ public sealed class CleanEngine
                     _quarantine.MoveIn(f.Path, isDirectory: false, f.Size, item.ModuleId, batchId, item.DisplayName);
                     report.QuarantinedBytes += f.Size;
                     report.FilesQuarantined++;
-                    report.Outcome(item).Succeeded++;
+                    outcome.Succeeded++;
+                    outcome.CleanedBytes += f.Size;
                     _log.Write(batchId, item.ModuleId, "quarantine", f.Path, f.Size, true);
                     if (Path.GetDirectoryName(f.Path) is { } parent) touchedDirs.Add(parent);
                 }
                 catch (Exception ex) when (FileInUse.Is(ex))
                 {
-                    InUseSkip(report, batchId, item, f.Path);
+                    InUseSkip(report, batchId, item, f.Path, f.Size);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    FailException(report, batchId, item, f.Path, ex);
+                    FailException(report, batchId, item, f.Path, ex, f.Size);
                 }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消时把还没处理的文件计入剩余，界面据此显示实际剩余占用
+            for (int i = index; i < item.Files.Count; i++) outcome.RemainingBytes += item.Files[i].Size;
+            outcome.RemainingCount += item.Files.Count - index;
+            throw;
         }
         finally
         {
@@ -462,19 +489,22 @@ public sealed class CleanEngine
         var verdict = _guard.Check(item.Path);
         if (!verdict.Allowed)
         {
-            Fail(report, batchId, item, item.Path, $"护栏拒绝：{verdict.Reason}");
+            Fail(report, batchId, item, item.Path, $"护栏拒绝：{verdict.Reason}", bytes: item.SizeBytes);
             return;
         }
 
         if (!Directory.Exists(item.Path))
         {
-            Skip(report, batchId, item, item.Path, "目录已不存在", CleanIssueKind.AlreadyAbsent);
+            if (IsVolumeUnavailable(item.Path))
+                Skip(report, batchId, item, item.Path, "所在卷不可用，无法确认目录是否存在，请重新扫描", CleanIssueKind.Changed, item.SizeBytes);
+            else
+                Skip(report, batchId, item, item.Path, "目录已不存在", CleanIssueKind.AlreadyAbsent);
             return;
         }
 
         if (PathGuard.IsReparsePoint(item.Path))
         {
-            Fail(report, batchId, item, item.Path, "目录本身是重解析点");
+            Fail(report, batchId, item, item.Path, "目录本身是重解析点", bytes: item.SizeBytes);
             return;
         }
 
@@ -483,13 +513,13 @@ public sealed class CleanEngine
         {
             if (_whitelist.IsPathExcluded(item.Path))
             {
-                Skip(report, batchId, item, item.Path, "目录已在白名单");
+                Skip(report, batchId, item, item.Path, "目录已在白名单", bytes: item.SizeBytes);
                 return;
             }
             var inside = _whitelist.Paths.FirstOrDefault(p => PathGuard.IsSameOrUnder(p, item.Path));
             if (inside is not null)
             {
-                Fail(report, batchId, item, item.Path, $"目录包含白名单项目，不能整体清理：{inside}");
+                Fail(report, batchId, item, item.Path, $"目录包含白名单项目，不能整体清理：{inside}", bytes: item.SizeBytes);
                 return;
             }
         }
@@ -503,14 +533,14 @@ public sealed class CleanEngine
                                      || (last is not null && item.LastWriteUtc is not null && last > item.LastWriteUtc);
         if (changed)
         {
-            Fail(report, batchId, item, item.Path, $"目录内容在扫描后发生变化（现为 {count:N0} 个文件），请重新扫描", CleanIssueKind.Changed);
+            Fail(report, batchId, item, item.Path, $"目录内容在扫描后发生变化（现为 {count:N0} 个文件），请重新扫描", CleanIssueKind.Changed, bytes: item.SizeBytes);
             return;
         }
 
         var physical = _guard.VerifyPhysical(item.Path);
         if (!physical.Allowed)
         {
-            Fail(report, batchId, item, item.Path, physical.Reason!);
+            Fail(report, batchId, item, item.Path, physical.Reason!, bytes: item.SizeBytes);
             return;
         }
 
@@ -520,22 +550,24 @@ public sealed class CleanEngine
             // Empty subdirectories and reparse children are not represented in the file fingerprint.
             if (item.ModuleId == Residue.OrphanDirectoryScanner.ModuleId && Directory.EnumerateFileSystemEntries(item.Path).Any())
             {
-                Skip(report, batchId, item, item.Path, "空目录已出现内容，请重新扫描", CleanIssueKind.Changed);
+                Skip(report, batchId, item, item.Path, "空目录已出现内容，请重新扫描", CleanIssueKind.Changed, item.SizeBytes);
                 return;
             }
             _quarantine.MoveIn(item.Path, isDirectory: true, item.SizeBytes, item.ModuleId, batchId, item.DisplayName);
             report.QuarantinedBytes += item.SizeBytes;
             report.DirectoriesQuarantined++;
-            report.Outcome(item).Succeeded++;
+            var outcome = report.Outcome(item);
+            outcome.Succeeded++;
+            outcome.CleanedBytes += item.SizeBytes;
             _log.Write(batchId, item.ModuleId, "quarantine-dir", item.Path, item.SizeBytes, true);
         }
         catch (Exception ex) when (FileInUse.Is(ex))
         {
-            InUseSkip(report, batchId, item, item.Path);
+            InUseSkip(report, batchId, item, item.Path, item.SizeBytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            FailException(report, batchId, item, item.Path, ex);
+            FailException(report, batchId, item, item.Path, ex, item.SizeBytes);
         }
     }
 
@@ -545,12 +577,14 @@ public sealed class CleanEngine
         if (ok)
         {
             report.FreedBytes += item.SizeBytes;
-            report.Outcome(item).Succeeded++;
+            var outcome = report.Outcome(item);
+            outcome.Succeeded++;
+            outcome.CleanedBytes += item.SizeBytes;
             _log.Write(batchId, item.ModuleId, "empty-recycle-bin", null, item.SizeBytes, true);
         }
         else
         {
-            Fail(report, batchId, item, null, err ?? "清空回收站失败");
+            Fail(report, batchId, item, null, err ?? "清空回收站失败", bytes: item.SizeBytes);
         }
     }
 
@@ -624,21 +658,27 @@ public sealed class CleanEngine
     }
 
     private void Fail(CleanReport report, string batchId, ScanItem item, string? path, string reason,
-        CleanIssueKind kind = CleanIssueKind.Failure, int? errorCode = null)
+        CleanIssueKind kind = CleanIssueKind.Failure, int? errorCode = null, long bytes = 0)
     {
         reason = StripPathSuffix(reason, path);
         report.Failures.Add(new CleanFailure(item.Id, item.DisplayName, path, reason, kind, errorCode));
-        report.Outcome(item).Failed++;
+        var outcome = report.Outcome(item);
+        outcome.Failed++;
+        outcome.RemainingBytes += bytes;
+        outcome.RemainingCount++;
         _log.Write(batchId, item.ModuleId, "fail", path, 0, false, reason);
     }
 
     /// <summary>正在使用的文件按跳过计数，条目保留在列表里；不进 Failures，界面不为它弹失败对话框。</summary>
-    private void InUseSkip(CleanReport report, string batchId, ScanItem item, string? path)
+    private void InUseSkip(CleanReport report, string batchId, ScanItem item, string? path, long bytes = 0)
     {
         const string reason = "正在被其他程序使用，这次跳过";
         report.InUse++;
         report.InUseFiles.Add(new CleanFailure(item.Id, item.DisplayName, path, reason, CleanIssueKind.InUse));
-        report.Outcome(item).Skipped++;
+        var outcome = report.Outcome(item);
+        outcome.Skipped++;
+        outcome.RemainingBytes += bytes;
+        outcome.RemainingCount++;
         _log.Write(batchId, item.ModuleId, "skip", path, 0, true, reason);
     }
 
@@ -656,17 +696,43 @@ public sealed class CleanEngine
     }
 
     private void Skip(CleanReport report, string batchId, ScanItem item, string? path, string reason,
-        CleanIssueKind kind = CleanIssueKind.Excluded)
+        CleanIssueKind kind = CleanIssueKind.Excluded, long bytes = 0)
     {
         report.Skipped++;
-        report.Outcome(item).Skipped++;
+        var outcome = report.Outcome(item);
+        if (kind == CleanIssueKind.AlreadyAbsent)
+        {
+            // 已不存在的文件没有剩余可清，不阻止条目从列表移除
+            outcome.AlreadyAbsent++;
+            report.AlreadyAbsent++;
+        }
+        else
+        {
+            outcome.Skipped++;
+            outcome.RemainingBytes += bytes;
+            outcome.RemainingCount++;
+        }
         report.SkippedDetails.Add(new(item.Id, item.DisplayName, path, reason, kind));
         _log.Write(batchId, item.ModuleId, "skip", path, 0, true, reason);
     }
 
+    /// <summary>路径所在卷当前不可用（可移动盘拔出、网络盘断开）。此时"不存在"不能当作已清理。</summary>
+    private static bool IsVolumeUnavailable(string path)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(path);
+            return !string.IsNullOrEmpty(root) && !Directory.Exists(root);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string Tail(string s) => s.Length <= 400 ? s.Trim() : s[^400..].Trim();
 
-    private void FailException(CleanReport report, string batchId, ScanItem item, string? path, Exception ex) =>
+    private void FailException(CleanReport report, string batchId, ScanItem item, string? path, Exception ex, long bytes = 0) =>
         Fail(report, batchId, item, path, ex.Message, CleanIssueClassifier.FromException(ex),
-            ex is System.ComponentModel.Win32Exception native ? native.NativeErrorCode : ex.HResult);
+            ex is System.ComponentModel.Win32Exception native ? native.NativeErrorCode : ex.HResult, bytes);
 }

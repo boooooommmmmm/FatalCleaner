@@ -48,8 +48,21 @@ public sealed partial class ScanItemViewModel : ObservableObject
 
     public string Name => Item.DisplayName;
     public RiskLevel Risk => Item.Risk;
-    public long SizeBytes => Item.SizeBytes;
-    public string SizeText => Item.Kind == ItemKind.Command ? "大小未知" : Item.IsRegistryLike ? "—" : Format.Bytes(Item.SizeBytes);
+
+    /// <summary>本次清理后的结果；null 表示还没清理过，显示扫描时的大小。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SizeBytes), nameof(SizeText), nameof(Detail), nameof(HasCleanNote), nameof(CleanNoteText), nameof(CleanNoteDetail))]
+    private CleanRowResult? _cleanResult;
+
+    /// <summary>清理后有明确剩余量的结果；没处理过、没处理或无法确定剩余（提权服务）时为 null。</summary>
+    private CleanRowResult? Applied => CleanResult is { Processed: true, RemainingBytes: not null } r ? r : null;
+
+    /// <summary>这一行的大小或文件数变化（清理后更新为剩余量），分组汇总据此刷新。</summary>
+    public event EventHandler? SizeChanged;
+
+    /// <summary>显示的占用：清理后为实际剩余，否则为扫描时的大小。</summary>
+    public long SizeBytes => Applied?.RemainingBytes ?? Item.SizeBytes;
+    public string SizeText => Item.Kind == ItemKind.Command ? "大小未知" : Item.IsRegistryLike ? "—" : Format.Bytes(SizeBytes);
     /// <summary>说明文字；与名称相同、或名称只是"说明 + 括号后缀"（通配目录段展开的条目）时不重复显示。</summary>
     public string Description => Item.Description.Length == 0 || Item.DisplayName.StartsWith(Item.Description, StringComparison.Ordinal) ? "" : Item.Description;
 
@@ -57,7 +70,7 @@ public sealed partial class ScanItemViewModel : ObservableObject
 
     public string Detail => Item.Kind switch
     {
-        ItemKind.FileSet => $"{Item.FileCount} 个文件 · {Item.Path}",
+        ItemKind.FileSet => $"{Applied?.RemainingCount ?? Item.FileCount} 个文件 · {Item.Path}",
         ItemKind.Directory => $"整个目录 · {Item.Path}",
         ItemKind.RecycleBin => "系统回收站（不经过隔离区，不可恢复）",
         ItemKind.Command => $"{Item.Command} {Item.CommandArgs}",
@@ -67,6 +80,44 @@ public sealed partial class ScanItemViewModel : ObservableObject
         ItemKind.ScheduledTask => $"计划任务 · {Item.TaskPath}",
         _ => "",
     };
+
+    /// <summary>清理后没能清完：黄色提醒，说明本次已清理多少、还剩多少、为什么。</summary>
+    public bool HasCleanNote => CleanNoteText.Length > 0;
+
+    public string CleanNoteText
+    {
+        get
+        {
+            var r = CleanResult;
+            if (r is null || !r.Processed || r.Complete) return "";
+            if (r.RemainingBytes is not { } remaining) return r.Reasons ?? "本次未能清理";
+            string text;
+            if (Item.Kind == ItemKind.FileSet && r.RemainingCount > 0)
+                text = r.CleanedBytes > 0
+                    ? $"本次已清理 {Format.Bytes(r.CleanedBytes)}，剩余 {Format.Bytes(remaining)}（{r.RemainingCount} 个文件）未能清理"
+                    : $"本次未能清理，剩余 {Format.Bytes(remaining)}（{r.RemainingCount} 个文件）";
+            else if (Item.IsRegistryLike || Item.Kind == ItemKind.Command)
+                text = "本次未能清理";
+            else
+                text = r.CleanedBytes > 0
+                    ? $"本次已清理 {Format.Bytes(r.CleanedBytes)}，剩余 {Format.Bytes(remaining)} 未能清理"
+                    : $"本次未能清理，剩余 {Format.Bytes(remaining)}";
+            if (r.Reasons is { Length: > 0 }) text += "：" + r.Reasons;
+            return r.Cancelled ? text + "（清理已取消）" : text;
+        }
+    }
+
+    /// <summary>没能清理的原因（悬停提示）。</summary>
+    public string CleanNoteDetail => CleanResult?.Reasons ?? "";
+
+    /// <summary>应用本次清理结果：把显示的占用更新为剩余量，并附上提醒。</summary>
+    public void ApplyCleanResult(CleanRowResult result)
+    {
+        var sizeBefore = SizeBytes;
+        var detailBefore = Detail;
+        CleanResult = result;
+        if (SizeBytes != sizeBefore || Detail != detailBefore) SizeChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public bool CanOpenLocation => Item.Path is not null && !Item.IsRegistryLike;
 
@@ -135,6 +186,7 @@ public sealed partial class ScanGroupViewModel : ObservableObject
         {
             _scanOrder[i] = _scanOrder.Count;
             i.SelectionChanged += OnItemSelectionChanged;
+            i.SizeChanged += OnItemSizeChanged;
             Items.Add(i);
         }
     }
@@ -217,6 +269,7 @@ public sealed partial class ScanGroupViewModel : ObservableObject
     public void Remove(ScanItemViewModel item)
     {
         item.SelectionChanged -= OnItemSelectionChanged;
+        item.SizeChanged -= OnItemSizeChanged;
         Items.Remove(item);
         _scanOrder.Remove(item);
         IsVisible = Items.Any(i => i.IsVisible);
@@ -240,6 +293,8 @@ public sealed partial class ScanGroupViewModel : ObservableObject
         if (_suppress) return;
         RaiseSelectionChanged();
     }
+
+    private void OnItemSizeChanged(object? sender, EventArgs e) => RaiseSelectionChanged();
 
     private void RaiseSelectionChanged()
     {

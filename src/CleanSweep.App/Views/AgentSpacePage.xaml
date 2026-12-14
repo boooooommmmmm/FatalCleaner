@@ -1,0 +1,127 @@
+<UserControl Style="{StaticResource Page}" x:Class="CleanSweep.App.Views.AgentSpacePage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:CleanSweep.App.ViewModels"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=vm:AgentSpaceViewModel}">
+    <Grid Margin="28,24,28,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="AI agent / harness 清理" Style="{StaticResource Text.Title}"/>
+            <TextBlock Text="统计 Claude Code、Codex、Cursor、VS Code 扩展等 AI 代理与运行环境的数据目录占用。"
+                       Style="{StaticResource Text.Subtitle}" Margin="0,4,0,0"/>
+            <TextBlock Text="每一项都可以点红色“清理”单独清理，内容先移入隔离区，可恢复；缓存、日志和会话记录也可以勾选后批量清理。统计为文件逻辑大小，不跟随重解析点；虚拟磁盘按文件大小计。"
+                       Style="{StaticResource Text.Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" Margin="0,14,0,6">
+            <WrapPanel>
+                <Button Content="刷新" Style="{StaticResource Button.Primary}" Command="{Binding RefreshCommand}" MinWidth="90"/>
+                <Button Content="取消" Command="{Binding RefreshCancelCommand}" MinWidth="90" Margin="8,0,0,0"
+                        Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
+                <Button Content="清理选中项" Style="{StaticResource Button.Danger}" Command="{Binding CleanSelectedCommand}" MinWidth="110" Margin="8,0,0,0"
+                        ToolTip="把选中项目的缓存、日志或过期会话记录移入隔离区；正在使用的文件会跳过"/>
+            </WrapPanel>
+            <TextBlock Text="{Binding Summary}" Margin="0,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding SelectedText}" Margin="0,2,0,0" TextWrapping="Wrap" Style="{StaticResource Text.Secondary}"/>
+        </StackPanel>
+
+        <!-- 清理设置 -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14,10" Margin="0,4,0,10">
+            <WrapPanel VerticalAlignment="Center">
+                <TextBlock Text="清理设置" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                <TextBlock Text="会话记录保留" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <ComboBox ItemsSource="{Binding RetentionOptions}" DisplayMemberPath="Label" SelectedValuePath="Days"
+                          SelectedValue="{Binding SessionRetentionDays}" MinWidth="150" AutomationProperties.Name="会话记录保留"/>
+                <TextBlock Text="只清理超过该天数的 *.jsonl 会话文件；选“不按时间清理”时会话记录不能勾选。隔离区保留天数在“设置”里修改。"
+                           Style="{StaticResource Text.Secondary}" Margin="16,4,0,0" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="640"/>
+            </WrapPanel>
+        </Border>
+
+        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+            <Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,4">
+                    <ItemsControl ItemsSource="{Binding Tools}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:AgentSpaceToolRow}">
+                                <Expander IsExpanded="{Binding IsExpanded}" Margin="8,2" BorderThickness="0">
+                                    <Expander.Header>
+                                        <Grid Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Expander}}" Margin="0,0,40,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding SizeText}" FontWeight="SemiBold" VerticalAlignment="Center" MinWidth="80" TextAlignment="Right"/>
+                                        </Grid>
+                                    </Expander.Header>
+                                    <ItemsControl ItemsSource="{Binding Parts}" Margin="28,4,8,8">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:AgentSpacePartRow}">
+                                                <Grid Margin="0,3">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanSelect}" VerticalAlignment="Top" Margin="0,2,10,0"
+                                                              AutomationProperties.Name="{Binding Label}"
+                                                              Visibility="{Binding IsCleanable, Converter={StaticResource BoolToVis}}"/>
+                                                    <StackPanel Grid.Column="1">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="{Binding Label}" FontSize="13"/>
+                                                            <TextBlock Text="{Binding Hint}" Style="{StaticResource Text.Secondary}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                                       Visibility="{Binding Hint, Converter={StaticResource NullToVis}}"/>
+                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding CleanableText}" Style="{StaticResource Text.Secondary}" FontSize="11" Margin="0,1,0,0"/>
+                                                        <TextBlock Text="{Binding Path}" Style="{StaticResource Text.Secondary}" FontSize="11" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Secondary}" FontSize="11"/>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="2" Content="打开位置" Style="{StaticResource Button.Link}" Command="{Binding OpenLocationCommand}"
+                                                            VerticalAlignment="Top" Margin="8,0,0,0"/>
+                                                    <Button Grid.Column="3" Content="清理" Style="{StaticResource Button.Link}" Foreground="{StaticResource Brush.Danger}"
+                                                            VerticalAlignment="Top" Margin="8,0,0,0" ToolTip="只清理这一项；点击后会再次确认，内容先移入隔离区"
+                                                            AutomationProperties.Name="{Binding Label, StringFormat=清理 {0}}"
+                                                            Command="{Binding DataContext.CleanRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding}"/>
+                                                    <TextBlock Grid.Column="4" Text="{Binding SizeText}" FontWeight="SemiBold" MinWidth="80" TextAlignment="Right" VerticalAlignment="Top" Margin="8,0,0,0"/>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Expander>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Visibility="{Binding Tools.Count, Converter={StaticResource CountToVis}, ConverterParameter=invert}">
+                    <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Subtitle}" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="480"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <StackPanel Grid.Row="4" Margin="0,10,0,0">
+            <TextBlock Text="{Binding LastResult}" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{StaticResource Brush.Risk.Safe}"
+                       Visibility="{Binding LastResult, Converter={StaticResource NullToVis}}"/>
+            <ProgressBar IsIndeterminate="{Binding IsBusy}" Height="3" BorderThickness="0" Background="Transparent"
+                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" Margin="0,4,0,6"/>
+            <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Secondary}" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Grid>
+</UserControl>
