@@ -35,6 +35,7 @@
             <h:BoolToVisibilityConverter x:Key="BoolToVis"/>
             <h:IntEqualsConverter x:Key="IntEquals"/>
             <h:AllTrueConverter x:Key="AllTrue"/>
+            <h:SortGlyphConverter x:Key="SortGlyph"/>
 
             <!-- 文本 -->
             <Style x:Key="Page" TargetType="UserControl">

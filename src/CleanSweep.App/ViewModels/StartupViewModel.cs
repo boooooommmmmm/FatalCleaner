@@ -120,6 +120,36 @@ public sealed partial class StartupRow : ObservableObject
         _ => "可禁用",
     };
 
+    /// <summary>签名按可信度排序：微软签名 → 已签名 → 未签名 → 签名无效。</summary>
+    public int SignatureOrder => Item.Signature switch
+    {
+        SignatureState.SignedMicrosoft => 0,
+        SignatureState.Signed => 1,
+        SignatureState.Unsigned => 2,
+        SignatureState.Invalid => 3,
+        _ => 4,
+    };
+
+    /// <summary>启动影响从高到低，未测量排最后。</summary>
+    public int ImpactOrder => Item.Impact switch
+    {
+        StartupImpact.High => 0,
+        StartupImpact.Medium => 1,
+        StartupImpact.Low => 2,
+        _ => 3,
+    };
+
+    /// <summary>建议按可操作性排序：建议禁用 → 可禁用 → 保留。</summary>
+    public int SuggestionOrder => Item.Suggestion switch
+    {
+        StartupSuggestion.RecommendDisable => 0,
+        StartupSuggestion.CanDisable => 1,
+        StartupSuggestion.Keep => 2,
+        _ => 3,
+    };
+
+    public int ScopeOrder => Item.Scope == StartupScope.AllUsers ? 1 : 0;
+
     public string ToolTipText
     {
         get
@@ -171,12 +201,87 @@ public sealed partial class StartupViewModel : ObservableObject
         _showMicrosoft = s.Settings.ShowMicrosoftStartup;
 
         View = CollectionViewSource.GetDefaultView(Rows);
-        View.GroupDescriptions.Add(new PropertyGroupDescription(nameof(StartupRow.KindText)));
-        View.SortDescriptions.Add(new SortDescription(nameof(StartupRow.KindOrder), ListSortDirection.Ascending));
-        View.SortDescriptions.Add(new SortDescription(nameof(StartupRow.Name), ListSortDirection.Ascending));
+        ApplySort();
+    }
+
+    /// <summary>测试用：不接服务，只初始化列表视图与排序。</summary>
+    internal StartupViewModel()
+    {
+        _s = null!;
+        View = CollectionViewSource.GetDefaultView(Rows);
+        ApplySort();
     }
 
     private bool NotBusy => !IsBusy;
+
+    /// <summary>当前按哪一列排序；null 表示默认视图（按类型分组，组内按名称）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SortHint), nameof(HasSort))]
+    private string? _sortColumn;
+
+    /// <summary>当前排序列是否升序。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SortHint))]
+    private bool _sortAscending = true;
+
+    public bool HasSort => SortColumn is not null;
+
+    public string SortHint
+    {
+        get
+        {
+            if (SortColumn is null) return "";
+            var (title, ascending, descending) = Describe(SortColumn);
+            return $"已按“{title}”排序：{(SortAscending ? ascending : descending)}。再点一次表头反向，第三次恢复按类型分组。";
+        }
+    }
+
+    /// <summary>点击表头：第一次按该列升序，再点一次降序，第三次恢复默认分组视图。</summary>
+    [RelayCommand]
+    private void Sort(string? column)
+    {
+        if (string.IsNullOrEmpty(column)) return;
+        if (SortColumn == column)
+        {
+            if (SortAscending) SortAscending = false;
+            else { SortColumn = null; SortAscending = true; }
+        }
+        else
+        {
+            SortColumn = column;
+            SortAscending = true;
+        }
+        ApplySort();
+    }
+
+    private void ApplySort()
+    {
+        View.SortDescriptions.Clear();
+        if (SortColumn is null)
+        {
+            if (View.GroupDescriptions.Count == 0)
+                View.GroupDescriptions.Add(new PropertyGroupDescription(nameof(StartupRow.KindText)));
+            View.SortDescriptions.Add(new SortDescription(nameof(StartupRow.KindOrder), ListSortDirection.Ascending));
+            View.SortDescriptions.Add(new SortDescription(nameof(StartupRow.Name), ListSortDirection.Ascending));
+            return;
+        }
+        // 指定列排序时取消分组：全局顺序才看得出排序效果
+        View.GroupDescriptions.Clear();
+        View.SortDescriptions.Add(new SortDescription(SortColumn, SortAscending ? ListSortDirection.Ascending : ListSortDirection.Descending));
+        View.SortDescriptions.Add(new SortDescription(nameof(StartupRow.Name), ListSortDirection.Ascending));
+    }
+
+    private static (string Title, string Ascending, string Descending) Describe(string column) => column switch
+    {
+        nameof(StartupRow.Enabled) => ("状态", "已禁用的在前", "已启用的在前"),
+        nameof(StartupRow.Name) => ("名称", "名称 A → Z", "名称 Z → A"),
+        nameof(StartupRow.Publisher) => ("发布者", "发布者 A → Z", "发布者 Z → A"),
+        nameof(StartupRow.SignatureOrder) => ("签名", "微软签名在前", "签名无效在前"),
+        nameof(StartupRow.ImpactOrder) => ("启动影响", "影响从高到低", "影响从低到高"),
+        nameof(StartupRow.SuggestionOrder) => ("建议", "建议禁用在前", "保留在前"),
+        nameof(StartupRow.ScopeOrder) => ("范围", "当前用户在前", "所有用户在前"),
+        _ => (column, "升序", "降序"),
+    };
 
     partial void OnShowMicrosoftChanged(bool value)
     {

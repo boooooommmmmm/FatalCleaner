@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -95,11 +97,98 @@ public sealed class StartupActionTests
         Assert.Single(requests);
     }
 
-    private static StartupRow Row(bool enabled, bool canToggle = true, StartupKind kind = StartupKind.RegistryRun) => new(new StartupItem
+    [Fact]
+    public void Header_clicks_sort_the_list_and_a_third_click_restores_groups() => WpfTestHost.Run(() =>
     {
-        Id = "preview", Kind = kind, Scope = StartupScope.CurrentUser, Name = "示例启动项",
+        var model = new StartupViewModel();
+        model.Rows.Add(Row(true, name: "zeta", suggestion: StartupSuggestion.Keep));
+        model.Rows.Add(Row(true, name: "alpha", suggestion: StartupSuggestion.RecommendDisable));
+        model.Rows.Add(Row(true, name: "mid", kind: StartupKind.Service));
+        model.Rows.Add(Row(false, name: "beta", kind: StartupKind.Service, suggestion: StartupSuggestion.RecommendDisable));
+        var page = new StartupPage { DataContext = model };
+        Layout(page, 1000);
+        var list = Assert.Single(Descendants(page).OfType<ListView>());
+
+        // 默认：按类型分组，组内按名称
+        Assert.Equal(new[] { "alpha", "zeta", "beta", "mid" }, Shown(list));
+        Assert.True(HasGroupHeader(page));
+
+        var header = Assert.Single(Descendants(page).OfType<Button>(), b => AutomationProperties.GetName(b) == "按建议排序");
+        Assert.Same(model.SortCommand, header.Command);
+        Assert.Equal("SuggestionOrder", header.CommandParameter);
+        Assert.Equal("", Arrow(header));
+
+        header.Command.Execute(header.CommandParameter);
+        Layout(page, 1000);
+        // 建议禁用在前，同建议内按名称；排序时取消分组，顺序才是全局的
+        Assert.Equal(new[] { "alpha", "beta", "mid", "zeta" }, Shown(list));
+        Assert.False(HasGroupHeader(page));
+        Assert.Equal("▲", Arrow(header));
+        Assert.True(model.HasSort);
+        Assert.Contains("建议禁用在前", model.SortHint);
+
+        header.Command.Execute(header.CommandParameter);
+        Layout(page, 1000);
+        Assert.Equal(new[] { "zeta", "mid", "alpha", "beta" }, Shown(list));
+        Assert.Equal("▼", Arrow(header));
+        Assert.Contains("保留在前", model.SortHint);
+
+        header.Command.Execute(header.CommandParameter);
+        Layout(page, 1000);
+        Assert.Equal(new[] { "alpha", "zeta", "beta", "mid" }, Shown(list));
+        Assert.Equal("", Arrow(header));
+        Assert.False(model.HasSort);
+        Assert.True(HasGroupHeader(page));
+    });
+
+    [Fact]
+    public void Every_sortable_column_orders_rows_as_described() => WpfTestHost.Run(() =>
+    {
+        var model = new StartupViewModel();
+        model.Rows.Add(Row(true, name: "b", publisher: "Zeta", signature: SignatureState.SignedMicrosoft,
+            impact: StartupImpact.High, suggestion: StartupSuggestion.Keep));
+        model.Rows.Add(Row(false, name: "a", kind: StartupKind.Service, publisher: "Alpha", signature: SignatureState.Unsigned,
+            suggestion: StartupSuggestion.RecommendDisable, scope: StartupScope.AllUsers));
+        model.Rows.Add(Row(true, name: "c", kind: StartupKind.Service, signature: SignatureState.Invalid, impact: StartupImpact.Low));
+        var page = new StartupPage { DataContext = model };
+        Layout(page, 1000);
+        var list = Assert.Single(Descendants(page).OfType<ListView>());
+
+        foreach (var (title, expected) in new (string, string[])[]
+        {
+            ("状态", ["a", "b", "c"]),
+            ("名称", ["a", "b", "c"]),
+            ("签名", ["b", "a", "c"]),
+            ("启动影响", ["b", "c", "a"]),
+            ("建议", ["a", "c", "b"]),
+            ("范围", ["b", "c", "a"]),
+        })
+        {
+            var header = Assert.Single(Descendants(page).OfType<Button>(), b => AutomationProperties.GetName(b) == "按" + title + "排序");
+            header.Command.Execute(header.CommandParameter);
+            Layout(page, 1000);
+            Assert.Equal(expected, Shown(list));
+            Assert.Equal("▲", Arrow(header));
+            Assert.Contains(title, model.SortHint);
+        }
+    });
+
+    private static string[] Shown(ListView list) => list.Items.Cast<StartupRow>().Select(r => r.Name).ToArray();
+
+    /// <summary>表头按钮里第二个文本块是排序箭头。</summary>
+    private static string Arrow(Button header) => Descendants(header).OfType<TextBlock>().Last().Text;
+
+    private static bool HasGroupHeader(DependencyObject page) =>
+        Descendants(page).OfType<TextBlock>().Any(t => t.Inlines.OfType<Run>().Any(r => r.Text == "注册表启动项"));
+
+    private static StartupRow Row(bool enabled, bool canToggle = true, StartupKind kind = StartupKind.RegistryRun,
+        string name = "示例启动项", StartupSuggestion suggestion = StartupSuggestion.CanDisable, string? publisher = null,
+        SignatureState signature = SignatureState.Unknown, StartupImpact impact = StartupImpact.NotMeasured,
+        StartupScope scope = StartupScope.CurrentUser) => new(new StartupItem
+    {
+        Id = "preview-" + name, Kind = kind, Scope = scope, Name = name, Publisher = publisher, Signature = signature, Impact = impact,
         Location = "测试数据，不访问系统", Handle = new StartupHandle(), Enabled = enabled,
-        CanToggle = canToggle, Note = canToggle ? null : "受策略限制", Suggestion = StartupSuggestion.CanDisable
+        CanToggle = canToggle, Note = canToggle ? null : "受策略限制", Suggestion = suggestion
     });
 
     public sealed class Preview : ObservableObject
@@ -127,6 +216,12 @@ public sealed class StartupActionTests
         public IRelayCommand OpenLocationCommand { get; } = new RelayCommand(() => { });
         public IRelayCommand DelayCommand { get; } = new RelayCommand(() => { });
         public IRelayCommand DeleteCommand { get; } = new RelayCommand(() => { });
+        private readonly StartupViewModel _sorting = new();
+        public string? SortColumn => _sorting.SortColumn;
+        public bool SortAscending => _sorting.SortAscending;
+        public bool HasSort => _sorting.HasSort;
+        public string SortHint => _sorting.SortHint;
+        public IRelayCommand<string?> SortCommand => _sorting.SortCommand;
     }
 
     private static void Layout(FrameworkElement page, int width)

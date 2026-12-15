@@ -54,6 +54,41 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <!-- 可排序的表头：整格可点，右侧箭头显示当前排序方向 -->
+        <Style x:Key="Startup.SortHeader" TargetType="Button" BasedOn="{StaticResource Button.Link}">
+            <Setter Property="Foreground" Value="{StaticResource Brush.TextSecondary}"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="0,2">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{TemplateBinding Content}" VerticalAlignment="Center"/>
+                                <TextBlock Margin="4,0,0,0" FontSize="9" VerticalAlignment="Center" Foreground="{StaticResource Brush.Accent}">
+                                    <TextBlock.Text>
+                                        <MultiBinding Converter="{StaticResource SortGlyph}">
+                                            <Binding Path="SortColumn"/>
+                                            <Binding Path="SortAscending"/>
+                                            <Binding Path="Tag" RelativeSource="{RelativeSource AncestorType=Button}"/>
+                                        </MultiBinding>
+                                    </TextBlock.Text>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource Brush.Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource Brush.Hover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <Grid Margin="28,24,28,20">
@@ -120,6 +155,8 @@
                 <Border Background="#52637A" Width="8" Height="8" CornerRadius="4" Margin="0,0,6,0"/>
                 <TextBlock Text="灰色：已禁用 / 服务非自动" FontSize="12" Foreground="#52637A"/>
             </WrapPanel>
+            <TextBlock Text="{Binding SortHint}" Style="{StaticResource Text.Secondary}" Margin="0,4,0,0" TextWrapping="Wrap"
+                       Visibility="{Binding HasSort, Converter={StaticResource BoolToVis}}"/>
         </StackPanel>
 
         <!-- 列表 -->
@@ -215,7 +252,11 @@
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="状态" Width="96">
+                            <GridViewColumn Width="96">
+                                <GridViewColumn.Header>
+                                    <Button Content="状态" Tag="Enabled" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="Enabled"
+                                            AutomationProperties.Name="按状态排序" ToolTip="点击按状态排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <Border Style="{StaticResource Startup.StateBadge}">
@@ -224,7 +265,11 @@
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="名称" Width="230">
+                            <GridViewColumn Width="230">
+                                <GridViewColumn.Header>
+                                    <Button Content="名称" Tag="Name" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="Name"
+                                            AutomationProperties.Name="按名称排序" ToolTip="点击按名称排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <StackPanel>
@@ -235,35 +280,55 @@
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="发布者" Width="170">
+                            <GridViewColumn Width="170">
+                                <GridViewColumn.Header>
+                                    <Button Content="发布者" Tag="Publisher" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="Publisher"
+                                            AutomationProperties.Name="按发布者排序" ToolTip="点击按发布者排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <TextBlock Text="{Binding Publisher}" Style="{StaticResource Text.Secondary}"/>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="签名" Width="80">
+                            <GridViewColumn Width="80">
+                                <GridViewColumn.Header>
+                                    <Button Content="签名" Tag="SignatureOrder" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="SignatureOrder"
+                                            AutomationProperties.Name="按签名排序" ToolTip="点击按签名排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <TextBlock Text="{Binding SignatureText}" Style="{StaticResource SignatureText}"/>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="启动影响" Width="70">
+                            <GridViewColumn Width="70">
+                                <GridViewColumn.Header>
+                                    <Button Content="启动影响" Tag="ImpactOrder" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="ImpactOrder"
+                                            AutomationProperties.Name="按启动影响排序" ToolTip="点击按启动影响排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <TextBlock Text="{Binding ImpactText}" Style="{StaticResource ImpactText}" ToolTip="{Binding ImpactDetail}"/>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="建议" Width="80">
+                            <GridViewColumn Width="80">
+                                <GridViewColumn.Header>
+                                    <Button Content="建议" Tag="SuggestionOrder" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="SuggestionOrder"
+                                            AutomationProperties.Name="按建议排序" ToolTip="点击按建议排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <TextBlock Text="{Binding SuggestionText}" Style="{StaticResource SuggestionText}"/>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="范围" Width="70">
+                            <GridViewColumn Width="70">
+                                <GridViewColumn.Header>
+                                    <Button Content="范围" Tag="ScopeOrder" Style="{StaticResource Startup.SortHeader}" Command="{Binding SortCommand}" CommandParameter="ScopeOrder"
+                                            AutomationProperties.Name="按范围排序" ToolTip="点击按范围排序"/>
+                                </GridViewColumn.Header>
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate DataType="{x:Type vm:StartupRow}">
                                         <TextBlock Text="{Binding ScopeText}" Style="{StaticResource Text.Secondary}"/>

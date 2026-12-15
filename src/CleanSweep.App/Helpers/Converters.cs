@@ -117,3 +117,18 @@ public sealed class CountToVisibilityConverter : IValueConverter
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
+
+/// <summary>表头排序箭头：values[0] 当前排序列，values[1] 是否升序，values[2] 本表头的列名。</summary>
+public sealed class SortGlyphConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        var active = values.Length > 0 ? values[0] as string : null;
+        var column = values.Length > 2 ? values[2] as string : null;
+        if (column is null || !string.Equals(active, column, StringComparison.Ordinal)) return "";
+        return values.Length > 1 && values[1] is true ? "▲" : "▼";
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
