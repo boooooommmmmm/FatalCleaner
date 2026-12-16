@@ -1,11 +1,11 @@
 {
-  "version": "0.26.0",
-  "asset": "FatalCleaner-win-x64-0.26.0.zip",
-  "url": "https://github.com/boooooommmmmm/FatalCleaner/releases/download/v0.26.0/FatalCleaner-win-x64-0.26.0.zip",
-  "sha256": "4461f5a500c379cb7002a0a4e9df5b8e12ceb19f47edcb3313064b6c0ea5fe5f",
-  "size": 104681531,
-  "notes": "新增 AI agent / harness 清理页；清理后没清完的项目显示实际剩余占用。详见 docs/releases/发布说明-v0.26.0.md。",
-  "generated": "2026-12-14T16:49:44Z",
+  "version": "0.26.1",
+  "asset": "FatalCleaner-win-x64-0.26.1.zip",
+  "url": "https://github.com/boooooommmmmm/FatalCleaner/releases/download/v0.26.1/FatalCleaner-win-x64-0.26.1.zip",
+  "sha256": "651db3d39533d478d1616731ed3b27ad6a9253e2874236bc5cbd95095472e779",
+  "size": 104820114,
+  "notes": "安全性与稳定性修复：提权服务配置移到受保护目录，清理中断与记录失败如实提示。详见 docs/releases/发布说明-v0.26.1.md。",
+  "generated": "2026-12-16T09:28:04Z",
   "keyId": "release-2026-09",
-  "signature": "pcqNAHmunV8AbdinhKOueAv+Vw3b//JzvLIPAIRuc+rYoG1Mo+CP87IkCNI24qOWGFU0aWlMGfj3ugdIxPDAXw=="
+  "signature": "ZUNSn0r7NWqEzO1/nKEn24vVS371obbFseuuY5wP4O+LavwlSDDtOylp6wk0jHV58cYrIPpaBHiFi38p2RhaPQ=="
 }
