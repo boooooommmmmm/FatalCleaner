@@ -78,6 +78,19 @@ public sealed class CleanReport
     /// <summary>是否因取消而中止。已处理的文件在隔离区，未处理的条目 Outcome 为 Untouched。</summary>
     public bool Cancelled { get; set; }
 
+    /// <summary>是否因错误中止（隔离区索引或日志写入失败等）。已完成的条目结果有效，未处理的条目 Outcome 为 Untouched；界面据此更新列表并显示原因。</summary>
+    public bool Aborted { get; set; }
+
+    /// <summary>中止原因（异常消息），仅 <see cref="Aborted"/> 为 true 时有值。</summary>
+    public string? AbortReason { get; set; }
+
+    /// <summary>收尾提交失败：隔离区索引与本次的日志 / 备份登记被回滚，文件与元数据仍在，隔离区列表要到下次启动核对时才会补全。
+    /// 批次此前已因别的原因中止或被取消时同样置位（此时 <see cref="AbortedAtCommit"/> 为 false）。</summary>
+    public bool RecordsUnsaved { get; set; }
+
+    /// <summary>中止只发生在收尾提交（所有条目都已处理完）时为 true；界面据此把"中断"说成"已完成但记录未保存"。</summary>
+    public bool AbortedAtCommit { get; set; }
+
     /// <summary>每个条目 ID 的处理结果。</summary>
     public Dictionary<string, ItemOutcome> Outcomes { get; } = new(StringComparer.Ordinal);
 
@@ -135,15 +148,16 @@ public sealed class CleanEngine
         var report = new CleanReport { BatchId = batchId };
         foreach (var item in items) report.Outcome(item);
 
-        _log.BeginBatch(batchId, items.Select(i => i.ModuleId), items.Count);
-
-        // 批量模式：隔离区索引与操作日志共享事务，每 500 次操作提交一次
-        using var bulk = _log.BeginBulk();
-
+        IDisposable? bulk = null;
         var restores = new List<IDisposable>();
         var failedActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
+            _log.BeginBatch(batchId, items.Select(i => i.ModuleId), items.Count);
+
+            // 批量模式：隔离区索引与操作日志共享事务，每 500 次操作提交一次
+            bulk = _log.BeginBulk();
+
             IReadOnlyList<ScanItem> currentOrphans = [];
             string orphanReason = "卸载残留依据已变化或无法复核，请重新扫描";
             if (items.Any(i => i.ModuleId == Residue.OrphanDirectoryScanner.ModuleId) && _orphanRecheck is not null)
@@ -212,8 +226,13 @@ public sealed class CleanEngine
         catch (OperationCanceledException)
         {
             report.Cancelled = true;
-            _log.Write(batchId, "engine", "cancel", null, 0, true, "用户取消，已处理的文件在隔离区");
+            try { _log.Write(batchId, "engine", "cancel", null, 0, true, "用户取消，已处理的文件在隔离区"); } catch { }
             throw new CleanCancelledException(report, ct);
+        }
+        catch (Exception ex)
+        {
+            // 致命错误（隔离区索引或日志写入失败等）中止剩余条目，但已完成的报告照常返回，界面才能按实际结果更新列表
+            Abort(report, batchId, ex);
         }
         finally
         {
@@ -221,11 +240,32 @@ public sealed class CleanEngine
             {
                 try { r.Dispose(); } catch { /* 恢复失败已在 runner 内部处理 */ }
             }
-            _log.EndBatch(batchId, report.ProcessedBytes);
+            try { _log.EndBatch(batchId, report.ProcessedBytes); } catch { /* 批次收尾写不进去不影响已完成的清理 */ }
+            if (bulk is not null)
+            {
+                // 收尾提交失败时事务回滚：文件已在隔离区，索引由启动时的 Reconcile 按元数据重建
+                try { bulk.Dispose(); }
+                catch (Exception ex)
+                {
+                    // 批次此前已因别的原因中止或被取消时，中止原因保持不变，但记录同样没保存下来
+                    report.RecordsUnsaved = true;
+                    report.AbortedAtCommit = Abort(report, batchId, ex, "保存清理记录失败：");
+                }
+            }
             report.Elapsed = sw.Elapsed;
         }
 
         return report;
+    }
+
+    /// <summary>记录批次因错误中止：只记第一次的原因，取消的批次不算。返回是否真的记了这一次。</summary>
+    private bool Abort(CleanReport report, string batchId, Exception ex, string prefix = "")
+    {
+        if (report.Cancelled || report.Aborted) return false;
+        report.Aborted = true;
+        report.AbortReason = prefix + ex.Message;
+        try { _log.Write(batchId, "engine", "abort", null, 0, false, report.AbortReason); } catch { }
+        return true;
     }
 
     private bool IsExcluded(ScanItem item) => _whitelist is not null && (_whitelist.IsItemExcluded(item.Id)
@@ -334,11 +374,14 @@ public sealed class CleanEngine
         var touchedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var outcome = report.Outcome(item);
         int index = 0;
+        // 本轮开始前条目已计入结果的文件数（成功 + 失败 + 跳过 + 已不存在）：中止时用它判断当前文件是否已有归属
+        int accountedBefore = 0;
         try
         {
             for (; index < item.Files.Count; index++)
             {
                 var f = item.Files[index];
+                accountedBefore = outcome.Succeeded + outcome.Failed + outcome.Skipped + outcome.AlreadyAbsent;
                 ct.ThrowIfCancellationRequested();
 
                 // 1. 路径护栏与最新白名单
@@ -381,6 +424,8 @@ public sealed class CleanEngine
                 }
                 catch (Exception ex)
                 {
+                    // 记跳过 / 已不存在的日志写不进去时，这个文件的结果已经记过：交给外层按"中止"处理，不能再记一次失败
+                    if (outcome.Succeeded + outcome.Failed + outcome.Skipped + outcome.AlreadyAbsent > accountedBefore) throw;
                     FailException(report, batchId, item, f.Path, ex, f.Size);
                     continue;
                 }
@@ -422,11 +467,14 @@ public sealed class CleanEngine
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception)
         {
-            // 取消时把还没处理的文件计入剩余，界面据此显示实际剩余占用
-            for (int i = index; i < item.Files.Count; i++) outcome.RemainingBytes += item.Files[i].Size;
-            outcome.RemainingCount += item.Files.Count - index;
+            // 取消或致命错误中止时，把还没处理的文件计入剩余，界面据此显示实际剩余占用。
+            // 当前文件若已计入结果（已移入隔离区，或已记为失败 / 跳过 / 已不存在）就不再重复计。
+            var accounted = outcome.Succeeded + outcome.Failed + outcome.Skipped + outcome.AlreadyAbsent > accountedBefore;
+            var from = accounted ? index + 1 : index;
+            for (int i = from; i < item.Files.Count; i++) outcome.RemainingBytes += item.Files[i].Size;
+            outcome.RemainingCount += item.Files.Count - from;
             throw;
         }
         finally
@@ -478,7 +526,8 @@ public sealed class CleanEngine
         if (removed > 0)
         {
             report.EmptyDirectoriesRemoved += removed;
-            _log.Write(batchId, item.ModuleId, "remove-empty-dirs", root, 0, true, $"{removed} 个空目录");
+            // 只记一条汇总日志：写不进去不能盖掉正在传播的取消或中止
+            try { _log.Write(batchId, item.ModuleId, "remove-empty-dirs", root, 0, true, $"{removed} 个空目录"); } catch { }
         }
     }
 

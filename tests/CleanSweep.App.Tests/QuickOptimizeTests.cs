@@ -74,6 +74,23 @@ public sealed class QuickOptimizeTests
         Assert.False(failed.IsBusy);
     }
 
+    [Fact]
+    public async Task Aborted_run_keeps_partial_results_and_names_the_reason()
+    {
+        var report = new CleanReport { FilesQuarantined = 4, QuarantinedBytes = 1024, Aborted = true, AbortReason = "database is locked" };
+        var vm = new QuickOptimizeViewModel((_, _, _) => Task.FromResult(Result() with { Report = report }));
+
+        await vm.OptimizeCommand.ExecuteAsync(null);
+
+        Assert.Contains("中断", vm.Headline);
+        Assert.Equal("已中断", vm.Stage);
+        Assert.Contains("database is locked", vm.Detail);
+        Assert.Equal(4, vm.ProcessedFiles);
+        Assert.Contains(vm.Issues, i => i.Reason == "database is locked");
+        Assert.False(vm.ShowCompletionEffect);
+        Assert.True(vm.HasResult);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

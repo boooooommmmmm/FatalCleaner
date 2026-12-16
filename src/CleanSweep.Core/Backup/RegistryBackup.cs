@@ -51,13 +51,26 @@ public sealed class RegistryBackup
 
         var now = DateTime.UtcNow;
         var file = NewFilePath(now, keyPath);
+        byte[] content;
+        try
+        {
+            RunReg($"export \"{keyPath}\" \"{file}\" /y {ViewFlag(view)}");
 
-        RunReg($"export \"{keyPath}\" \"{file}\" /y {ViewFlag(view)}");
-
-        if (!System.IO.File.Exists(file) || new FileInfo(file).Length == 0)
-            throw new IOException($"导出 {keyPath} 的结果为空");
-
-        return Register(file, keyPath, view, reason, now, valueName: null);
+            if (!System.IO.File.Exists(file) || new FileInfo(file).Length == 0)
+                throw new IOException($"导出 {keyPath} 的结果为空");
+            content = System.IO.File.ReadAllBytes(file);
+            // 导出结果必须是这个键：范围校验不过的备份在恢复时会被拒绝，等于没有备份，不能等目标删掉之后才发现
+            if (ValidateRegFileScope(DecodeRegText(content), keyPath) is { } bad)
+                throw new IOException($"导出 {keyPath} 的结果无效：{bad}");
+        }
+        catch
+        {
+            // 失败时不留下没有索引和 sidecar 的导出文件（淘汰只清有记录的备份，这样的文件会一直留着）
+            try { System.IO.File.Delete(file); } catch { }
+            throw;
+        }
+        // 登记的哈希取自校验过的那批字节：校验与登记之间文件被换掉，也不会把没校验过的内容登记成备份
+        return Register(file, keyPath, view, reason, now, valueName: null, content);
     }
 
     /// <summary>备份给定键最近的一个存在的祖先（目标键尚未创建时使用）。找不到任何存在的祖先则返回 null。</summary>
@@ -104,9 +117,10 @@ public sealed class RegistryBackup
     private string NewFilePath(DateTime now, string label) =>
         Path.Combine(BackupDir, $"{now:yyyyMMdd-HHmmss}-{Sanitize(label)}-{Guid.NewGuid().ToString("N")[..6]}.reg");
 
-    private RegistryBackupRecord Register(string file, string keyPath, RegistryView view, string reason, DateTime now, string? valueName)
+    private RegistryBackupRecord Register(string file, string keyPath, RegistryView view, string reason, DateTime now, string? valueName, byte[]? content = null)
     {
-        var hash = HashFile(file);
+        // content 是已经读出并核对过的文件内容；给出时登记它的哈希，不再重读文件
+        var hash = content is null ? HashFile(file) : Convert.ToHexString(SHA256.HashData(content));
         var meta = new Meta(keyPath, view == RegistryView.Registry32 ? 32 : 64, hash, reason, now, valueName);
         System.IO.File.WriteAllText(file + MetaSuffix, JsonSerializer.Serialize(meta));
 
@@ -443,13 +457,14 @@ public sealed class RegistryBackup
         {
             var line = raw.Trim();
             if (!line.StartsWith('[')) continue;
-            var end = line.IndexOf(']');
+            // 键名允许含 `]`：段头以最后一个 `]` 结束
+            var end = line.LastIndexOf(']');
             if (end < 0) return $"备份文件段头格式错误：{line}";
             var key = line[1..end].TrimStart('-');
             sections++;
             if (!string.Equals(key, expected, StringComparison.OrdinalIgnoreCase)
                 && !key.StartsWith(expected + "\\", StringComparison.OrdinalIgnoreCase))
-                return $"备份文件包含备份范围之外的键，拒绝导入：{key}";
+                return $"备份文件包含备份范围之外的键，拒绝导入：{key}（备份范围：{expected}）";
         }
         return sections == 0 ? "备份文件不包含任何键" : null;
     }

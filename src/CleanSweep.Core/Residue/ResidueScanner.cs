@@ -234,6 +234,8 @@ public sealed class ResidueScanner : IScanner
         {
             ct.ThrowIfCancellationRequested();
             if (roots.Any(r => PathGuard.IsSameOrUnder(path, PathGuard.Normalize(r.Path)))) continue;
+            // 规则库里有 when=uninstalled 目标覆盖这里：交给规则，和三个根之内的处理一致（否则同一个目录会出两行，风险等级还不一样）
+            if (p.RuleCovered.Contains(path) || p.RuleCovered.Any(c => PathGuard.IsSameOrUnder(path, c))) continue;
             if (!Directory.Exists(path) && !File.Exists(path)) continue;
             if (ExcludedProfileDirs.Contains(Path.GetFileName(path))) continue;
             ClassifyFingerprint(p, s, path, fp, ct);
@@ -351,6 +353,7 @@ public sealed class ResidueScanner : IScanner
         if (fp.Has(FingerprintFlags.License)) { risk = Max(risk, RiskLevel.Confirm); reason += "；重装可能依赖此配置恢复许可证"; }
         if (fp.Has(FingerprintFlags.LoginState)) { risk = Max(risk, RiskLevel.Confirm); reason += "；含登录态或聊天记录"; }
         if (fp.Has(FingerprintFlags.ProgramBody)) { risk = Max(risk, RiskLevel.Confirm); reason += "；属于程序本体或 SDK，删除后需重新下载"; }
+        if (fp.Has(FingerprintFlags.UserContent)) { risk = Max(risk, RiskLevel.Confirm); reason += "；含用户内容或未保存的文档副本"; }
         if (fp.Has(FingerprintFlags.GameSaves)) { risk = RiskLevel.High; reason += "；可能含游戏存档"; }
 
         Emit(s, p.Guard, full, fp.App, p.Tag, reason, risk, ct);

@@ -394,6 +394,12 @@ public sealed partial class StartupViewModel : ObservableObject
             Status = result.Message;
             WarnRestorePoint(result.RestorePoint);
         }
+        catch (Exception ex)
+        {
+            // async void：异常不能逃出去。开关拨回去，状态栏说明原因
+            row.SetEnabledSilently(!enabled);
+            Status = $"操作失败：{ex.Message}";
+        }
         finally
         {
             IsBusy = false;
@@ -429,6 +435,10 @@ public sealed partial class StartupViewModel : ObservableObject
             if (!result.Success)
                 MessageBox.Show(result.Message, "开机加速", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+        catch (Exception ex)
+        {
+            Status = $"删除失败：{ex.Message}";
+        }
         finally
         {
             IsBusy = false;
@@ -452,6 +462,10 @@ public sealed partial class StartupViewModel : ObservableObject
             Status = result.Message;
             if (!result.Success)
                 MessageBox.Show(result.Message, "开机加速", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        catch (Exception ex)
+        {
+            Status = $"延迟启动设置失败：{ex.Message}";
         }
         finally
         {
@@ -478,6 +492,7 @@ public sealed partial class StartupViewModel : ObservableObject
 
         IsBusy = true;
         int ok = 0, fail = 0;
+        var done = new List<StartupRow>();
         try
         {
             await Task.Run(() =>
@@ -485,11 +500,16 @@ public sealed partial class StartupViewModel : ObservableObject
                 foreach (var t in targets)
                 {
                     var r = _s.Startup.SetEnabled(t.Item, false);
-                    if (r.Success) ok++; else fail++;
+                    if (r.Success) { ok++; done.Add(t); } else fail++;
                 }
             });
-            foreach (var t in targets) t.SetEnabledSilently(false);
+            // 只把确实禁用成功的行标成已禁用；失败的保持原状，下面的刷新会换成真实状态
+            foreach (var t in done) t.SetEnabledSilently(false);
             Status = $"已禁用 {ok} 项" + (fail > 0 ? $"，{fail} 项失败（详见清理历史）" : "") + "。";
+        }
+        catch (Exception ex)
+        {
+            Status = $"一键禁用未完成：{ex.Message}";
         }
         finally
         {

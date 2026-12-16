@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using System.Text.Json;
 using CleanSweep.Core.Safety;
 using CleanSweep.Core.Storage;
@@ -44,13 +45,17 @@ public sealed class Quarantine
     private readonly QuarantineOptions _options;
     private readonly Func<string, string>? _rootOverride;
     private readonly PathGuard? _guard;
+    private readonly IReadOnlyCollection<SecurityIdentifier>? _trustedSids;
 
-    public Quarantine(CleanSweepDb db, QuarantineOptions? options = null, Func<string, string>? quarantineRootResolver = null, PathGuard? guard = null)
+    /// <param name="trustedSids">除 SYSTEM、Administrators 与当前用户外还信任的主体（提权服务登记的交互用户）。</param>
+    public Quarantine(CleanSweepDb db, QuarantineOptions? options = null, Func<string, string>? quarantineRootResolver = null, PathGuard? guard = null,
+        IReadOnlyCollection<SecurityIdentifier>? trustedSids = null)
     {
         _db = db;
         _options = options ?? new QuarantineOptions();
         _rootOverride = quarantineRootResolver;
         _guard = guard;
+        _trustedSids = trustedSids;
     }
 
     public QuarantineOptions Options => _options;
@@ -144,6 +149,8 @@ public sealed class Quarantine
             {
                 HandleMove.Move(dest, Path.GetDirectoryName(full)!, Path.GetFileName(full));
                 DeleteMeta(dest);
+                // 索引行已在事务里：文件移回后要把它删掉，否则收尾提交会留下一条指向不存在文件的记录
+                try { DeleteIndexRow(dest); } catch { }
             }
             catch
             {
@@ -177,11 +184,21 @@ public sealed class Quarantine
         return (long)cmd.ExecuteScalar()!;
     }
 
+    private void DeleteIndexRow(string quarantinePath)
+    {
+        using var lease = _db.Open();
+        using var cmd = lease.CreateCommand();
+        cmd.CommandText = "DELETE FROM quarantine_items WHERE quarantine_path = $q";
+        cmd.Parameters.AddWithValue("$q", quarantinePath);
+        cmd.ExecuteNonQuery();
+    }
+
     // ---------- 恢复 ----------
 
     /// <summary>恢复到原路径。原路径已被占用时追加 ".restored" 后缀。</summary>
     public string Restore(long id)
     {
+        LastIndexWarning = null;
         var entry = Get(id) ?? throw new InvalidOperationException($"隔离项 {id} 不存在或已处理");
         var bad = ValidateQuarantinePath(entry);
         if (bad is not null) throw new InvalidOperationException(bad);
@@ -191,7 +208,7 @@ public sealed class Quarantine
         if (!sourceExists)
         {
             DeleteMeta(entry.QuarantinePath);
-            Mark(id, "purged_at");
+            TryMark(id, "purged_at");
             throw new FileNotFoundException($"隔离区中的文件已不存在，无法恢复：{entry.QuarantinePath}");
         }
 
@@ -233,7 +250,7 @@ public sealed class Quarantine
 
         HandleMove.Move(entry.QuarantinePath, parent, name);
         DeleteMeta(entry.QuarantinePath);
-        Mark(id, "restored_at");
+        TryMark(id, "restored_at");
         return Path.Combine(parent, name);
     }
 
@@ -242,6 +259,7 @@ public sealed class Quarantine
     /// <summary>永久删除一个隔离项。删除失败抛出异常且记录保留，不会把仍存在的文件标成已清除。</summary>
     public void Purge(long id)
     {
+        LastIndexWarning = null;
         var entry = Get(id);
         if (entry is null) return;
 
@@ -265,7 +283,7 @@ public sealed class Quarantine
         }
 
         DeleteMeta(q);
-        Mark(id, "purged_at");
+        TryMark(id, "purged_at");
     }
 
     /// <summary>删除过期项。单项失败跳过（保留记录），返回成功删除数。</summary>
@@ -446,7 +464,7 @@ public sealed class Quarantine
     /// 隔离区根目录必须可信（见 <see cref="ProtectedDirectory"/>）：卷根下新建的目录会继承 C:\ 的默认权限
     /// （Authenticated Users 可修改子目录），隔离区里的内容将来会被恢复到原位置，必须防止其他本地用户篡改。
     /// </summary>
-    private static void EnsureTrustedRoot(string dir) => ProtectedDirectory.EnsureTrusted(dir, hidden: true);
+    private void EnsureTrustedRoot(string dir) => ProtectedDirectory.EnsureTrusted(dir, hidden: true, _trustedSids);
 
     /// <summary>
     /// 递归删除隔离目录，自己遍历而不用 Directory.Delete(recursive)：
@@ -550,6 +568,16 @@ public sealed class Quarantine
         r.IsDBNull(10) ? null : r.GetString(10));
 
     public long TotalActiveBytes() => ListActive().Sum(e => e.SizeBytes);
+
+    /// <summary>最近一次恢复 / 永久删除里，文件操作已完成但索引标记没写进去时的原因（null 表示没有）。这样的记录下次启动核对时会清理。</summary>
+    public string? LastIndexWarning { get; private set; }
+
+    /// <summary>文件操作已经完成，索引标记写不进去时只记原因：不能把已完成的操作报成失败。</summary>
+    private void TryMark(long id, string column)
+    {
+        try { Mark(id, column); }
+        catch (Exception ex) { LastIndexWarning = $"索引标记 {column} 未写入：{ex.Message}"; }
+    }
 
     private void Mark(long id, string column)
     {

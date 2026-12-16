@@ -90,6 +90,30 @@ public sealed class AgentSpaceScannerTests : IDisposable
     }
 
     [Fact]
+    public void Windows_default_playwright_location_is_listed_but_protected()
+    {
+        var windows = Path.Combine(Local, "ms-playwright");
+        _env.File(Path.Combine(windows, "chromium-1187", "chrome-win", "chrome.exe"), new string('x', 300));
+        _env.File(Path.Combine(Profile, ".cache", "ms-playwright", "chromium-1187", "chrome.exe"), new string('x', 50));
+
+        var parts = Tool(AgentSpaceScanner.Scan(_env.Env, null, default, guard: _env.Guard), "browser-automation").Parts;
+
+        // Windows 默认位置：PathGuard 按已安装的运行环境保护，只展示占用
+        var standard = parts.Single(p => p.Label == "Playwright 浏览器");
+        Assert.Equal(windows, standard.Path);
+        Assert.Equal(300, standard.SizeBytes);
+        Assert.Equal(AgentCleanMode.None, standard.CleanMode);
+        Assert.True(standard.Protected);
+        Assert.Empty(AgentSpaceScanner.BuildCleanItems(_env.Guard, [("浏览器自动化缓存", standard)], 0, default));
+
+        // 用户自己指定的位置（~/.cache）不受保护，仍可清理
+        var custom = parts.Single(p => p.Label == "Playwright 浏览器（自定义位置）");
+        Assert.False(custom.Protected);
+        Assert.Equal(AgentCleanMode.WholeDirectory, custom.CleanMode);
+        Assert.Single(AgentSpaceScanner.BuildCleanItems(_env.Guard, [("浏览器自动化缓存", custom)], 0, default));
+    }
+
+    [Fact]
     public void Cancellation_stops_the_scan()
     {
         Assert.Throws<OperationCanceledException>(() => AgentSpaceScanner.Scan(_env.Env, null, new CancellationToken(true)));

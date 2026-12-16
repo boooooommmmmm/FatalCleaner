@@ -21,11 +21,7 @@ public sealed class UninstallWatcher : IDisposable
     private readonly AppInventory _inventory;
     private readonly UninstallHistory _history;
     private readonly OperationLog _log;
-    private readonly ManualResetEvent _stop = new(false);
-    private readonly List<(RegistryKey Key, AutoResetEvent Event)> _watches = new();
-    private EventLogWatcher? _eventLog;
-    private Thread? _thread;
-    private Dictionary<string, InstalledApp> _known = new(StringComparer.OrdinalIgnoreCase);
+    private Run? _run;
 
     public UninstallWatcher(AppInventory inventory, UninstallHistory history, OperationLog log)
     {
@@ -37,13 +33,26 @@ public sealed class UninstallWatcher : IDisposable
     /// <summary>检测到应用消失。在后台线程触发。</summary>
     public event EventHandler<IReadOnlyList<InstalledApp>>? AppsRemoved;
 
-    public bool IsRunning => _thread is { IsAlive: true };
+    /// <summary>监听已请求开启且线程仍在运行。请求停止后立即为 false；线程意外退出后也为 false，可以直接重新开启。</summary>
+    public bool IsRunning => _run is { StopRequested: false } && _run.Thread is { IsAlive: true };
+
+    /// <summary>一轮监听用到的全部句柄。线程只用自己的这一份：停止超时后旧线程收尾时不会碰新一轮的句柄。</summary>
+    private sealed class Run
+    {
+        public readonly ManualResetEvent Stop = new(false);
+        public readonly AutoResetEvent Poke = new(false);
+        public readonly List<(RegistryKey Key, AutoResetEvent Event)> Watches = new();
+        public EventLogWatcher? EventLog;
+        public Thread? Thread;
+        public Dictionary<string, InstalledApp> Known = new(StringComparer.OrdinalIgnoreCase);
+        public bool StopRequested;
+        public bool Released;
+    }
 
     public void Start()
     {
         if (IsRunning) return;
-        _stop.Reset();
-        _known = _inventory.Scan().Apps.ToDictionary(a => a.Id, a => a, StringComparer.OrdinalIgnoreCase);
+        var run = new Run { Known = _inventory.Scan().Apps.ToDictionary(a => a.Id, a => a, StringComparer.OrdinalIgnoreCase) };
 
         foreach (var (hive, view, sub) in new[]
                  {
@@ -60,11 +69,11 @@ public sealed class UninstallWatcher : IDisposable
                 if (key is null) continue;
                 var evt = new AutoResetEvent(false);
                 Arm(key.Handle, evt);
-                _watches.Add((key, evt));
+                run.Watches.Add((key, evt));
             }
             catch (Exception ex)
             {
-                _log.Write(null, "uninstall-watch", "start", $"{hive}\\{sub}", 0, false, ex.Message);
+                LogQuietly("start", $"{hive}\\{sub}", ex);
             }
         }
 
@@ -72,97 +81,153 @@ public sealed class UninstallWatcher : IDisposable
         {
             var query = new EventLogQuery("Application", PathType.LogName,
                 "*[System[Provider[@Name='MsiInstaller'] and (EventID=1034 or EventID=11724)]]");
-            _eventLog = new EventLogWatcher(query);
-            _eventLog.EventRecordWritten += (_, _) => Poke();
-            _eventLog.Enabled = true;
+            run.EventLog = new EventLogWatcher(query);
+            run.EventLog.EventRecordWritten += (_, _) => Poke(run);
+            run.EventLog.Enabled = true;
         }
         catch (Exception ex)
         {
-            _eventLog = null;
-            _log.Write(null, "uninstall-watch", "start", "eventlog", 0, false, ex.Message);
+            run.EventLog = null;
+            LogQuietly("start", "eventlog", ex);
         }
 
-        _thread = new Thread(Loop) { IsBackground = true, Name = "CleanSweep.UninstallWatcher" };
-        _thread.Start();
-        _log.Write(null, "uninstall-watch", "start", null, 0, true, $"监视 {_watches.Count} 个注册表键{(_eventLog is null ? "" : "与 MsiInstaller 事件")}");
+        run.Thread = new Thread(() => Loop(run)) { IsBackground = true, Name = "CleanSweep.UninstallWatcher" };
+        _run = run;
+        try
+        {
+            run.Thread.Start();
+        }
+        catch
+        {
+            _run = null;
+            Release(run);
+            throw;
+        }
+        LogQuietly("start", null, null, $"监视 {run.Watches.Count} 个注册表键{(run.EventLog is null ? "" : "与 MsiInstaller 事件")}");
     }
 
-    private readonly AutoResetEvent _poke = new(false);
+    private static void Poke(Run run)
+    {
+        try { run.Poke.Set(); } catch (ObjectDisposedException) { }
+    }
 
-    private void Poke() => _poke.Set();
-
-    private void Arm(SafeRegistryHandle handle, AutoResetEvent evt)
+    private static void Arm(SafeRegistryHandle handle, AutoResetEvent evt)
     {
         var rc = RegNotifyChangeKeyValue(handle, true, RegNotifyChangeName | RegNotifyChangeLastSet, evt.SafeWaitHandle, true);
         if (rc != 0) throw new System.ComponentModel.Win32Exception(rc);
     }
 
-    private void Loop()
+    private void Loop(Run run)
     {
-        var handles = new List<WaitHandle> { _stop, _poke };
-        handles.AddRange(_watches.Select(w => (WaitHandle)w.Event));
-        var arr = handles.ToArray();
-
-        while (true)
+        try
         {
-            var idx = WaitHandle.WaitAny(arr);
-            if (idx == 0) return;
+            var handles = new List<WaitHandle> { run.Stop, run.Poke };
+            handles.AddRange(run.Watches.Select(w => (WaitHandle)w.Event));
+            var arr = handles.ToArray();
 
-            // 去抖：卸载过程会连续改动多次，等 3 秒安静后再扫
-            while (WaitHandle.WaitAny(arr, TimeSpan.FromSeconds(3)) is var again && again != WaitHandle.WaitTimeout)
+            while (true)
             {
-                if (again == 0) return;
-            }
+                int idx;
+                try { idx = WaitHandle.WaitAny(arr); }
+                catch (Exception ex) { LogQuietly("wait", null, ex); return; }
+                if (idx == 0) return;
 
-            // 通知是一次性的，重新布防（在扫描前，避免漏掉扫描期间的变化）
-            foreach (var (key, evt) in _watches)
-            {
-                try { Arm(key.Handle, evt); } catch { }
-            }
+                // 去抖：卸载过程会连续改动多次，等 3 秒安静后再扫
+                while (true)
+                {
+                    int again;
+                    try { again = WaitHandle.WaitAny(arr, TimeSpan.FromSeconds(3)); }
+                    catch (Exception ex) { LogQuietly("wait", null, ex); return; }
+                    if (again == WaitHandle.WaitTimeout) break;
+                    if (again == 0) return;
+                }
 
-            try { Rescan(); }
-            catch (Exception ex) { _log.Write(null, "uninstall-watch", "rescan", null, 0, false, ex.Message); }
+                // 通知是一次性的，重新布防（在扫描前，避免漏掉扫描期间的变化）
+                foreach (var (key, evt) in run.Watches)
+                {
+                    try { Arm(key.Handle, evt); } catch { }
+                }
+
+                try { Rescan(run); }
+                catch (Exception ex) { LogQuietly("rescan", null, ex); }
+            }
+        }
+        finally
+        {
+            // 线程自己释放这一轮的句柄：Stop 超时返回后，句柄仍然只由还在运行的线程持有，
+            // 后台线程上的未处理异常会直接终止进程，所以绝不能在别处提前释放。
+            Release(run);
         }
     }
 
-    private void Rescan()
+    private void Rescan(Run run)
     {
         var now = _inventory.Scan().Apps.ToDictionary(a => a.Id, a => a, StringComparer.OrdinalIgnoreCase);
-        var removed = _known.Values.Where(a => !now.ContainsKey(a.Id)).ToList();
-        _known = now;
-        if (removed.Count == 0) return;
-
+        var removed = run.Known.Values.Where(a => !now.ContainsKey(a.Id)).ToList();
+        var unrecorded = new List<InstalledApp>();
         foreach (var app in removed)
         {
-            _history.Record(app, "watcher");
-            _log.Write(null, "uninstall-watch", "removed", app.Name, 0, true, app.Publisher);
+            try { _history.Record(app, "watcher"); }
+            catch (Exception ex) { unrecorded.Add(app); LogQuietly("removed", app.Name, ex); continue; }
+            try { _log.Write(null, "uninstall-watch", "removed", app.Name, 0, true, app.Publisher); } catch { }
         }
-        AppsRemoved?.Invoke(this, removed);
+        // 历史没写进去的应用留到下一轮再比对，避免这次漏掉就永远不记
+        foreach (var app in unrecorded) now[app.Id] = app;
+        run.Known = now;
+        var recorded = removed.Except(unrecorded).ToList();
+        if (recorded.Count > 0) AppsRemoved?.Invoke(this, recorded);
+    }
+
+    private void LogQuietly(string action, string? target, Exception? ex, string? note = null)
+    {
+        try { _log.Write(null, "uninstall-watch", action, target, 0, ex is null, note ?? ex?.Message); } catch { }
     }
 
     public void Stop()
     {
-        _stop.Set();
-        try { _thread?.Join(TimeSpan.FromSeconds(5)); } catch { }
-        _thread = null;
-        if (_eventLog is not null)
-        {
-            try { _eventLog.Enabled = false; _eventLog.Dispose(); } catch { }
-            _eventLog = null;
-        }
-        foreach (var (key, evt) in _watches)
-        {
-            try { key.Dispose(); } catch { }
-            try { evt.Dispose(); } catch { }
-        }
-        _watches.Clear();
+        var run = _run;
+        if (run is null) return;
+        run.StopRequested = true;
+        try { run.Stop.Set(); } catch (ObjectDisposedException) { }
+        bool exited;
+        try { exited = run.Thread?.Join(TimeSpan.FromSeconds(5)) ?? true; } catch { exited = true; }
+        if (exited) _run = null;
+        // 线程没在限时内退出也没关系：它只用自己的句柄，退出时自己释放
     }
 
     public void Dispose()
     {
-        Stop();
-        _stop.Dispose();
-        _poke.Dispose();
+        var run = _run;
+        if (run is null) return;
+        run.StopRequested = true;
+        try { run.Stop.Set(); } catch (ObjectDisposedException) { }
+        bool exited;
+        try { exited = run.Thread?.Join(TimeSpan.FromSeconds(5)) ?? true; } catch { exited = true; }
+        // 线程没有在限时内退出：进程即将结束，不再释放它还在用的句柄
+        if (!exited) return;
+        _run = null;
+    }
+
+    private static void Release(Run run)
+    {
+        lock (run)
+        {
+            if (run.Released) return;
+            run.Released = true;
+            if (run.EventLog is not null)
+            {
+                try { run.EventLog.Enabled = false; run.EventLog.Dispose(); } catch { }
+                run.EventLog = null;
+            }
+            foreach (var (key, evt) in run.Watches)
+            {
+                try { key.Dispose(); } catch { }
+                try { evt.Dispose(); } catch { }
+            }
+            run.Watches.Clear();
+            try { run.Stop.Dispose(); } catch { }
+            try { run.Poke.Dispose(); } catch { }
+        }
     }
 
     [DllImport("advapi32.dll", SetLastError = false)]

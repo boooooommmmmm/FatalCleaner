@@ -10,7 +10,7 @@ using Microsoft.Win32;
 
 namespace CleanSweep.App.ViewModels;
 
-public sealed class ShredFileRow
+public sealed partial class ShredFileRow : ObservableObject
 {
     public ShredFileRow(string path)
     {
@@ -25,7 +25,10 @@ public sealed class ShredFileRow
     public string SizeText { get; }
     public string MediaText { get; }
     public bool IsSolidState { get; }
-    public string? Result { get; set; }
+
+    /// <summary>粉碎结果；失败原因显示在行的悬停提示里，所以要通知绑定。</summary>
+    [ObservableProperty]
+    private string? _result;
 }
 
 public sealed class DriveRow
@@ -124,6 +127,7 @@ public sealed partial class ShredViewModel : ObservableObject
         IsBusy = true;
         var targets = Files.ToList();
         int ok = 0;
+        string? logError = null;
         try
         {
             foreach (var row in targets)
@@ -132,18 +136,26 @@ public sealed partial class ShredViewModel : ObservableObject
                 Status = $"正在粉碎 {row.Path}…";
                 var result = await Task.Run(() => FileShredder.Shred(row.Path, passes, _s.Guard, ct), CancellationToken.None);
                 row.Result = result.Message;
-                _s.Log.Write(null, "shred", "shred", row.Path, 0, result.Success, result.Message);
                 if (result.Success)
                 {
                     ok++;
                     Files.Remove(row);
                 }
+                // 先计数、再写历史：历史写不进去不影响已经粉碎的文件，记下原因后继续下一个
+                try { _s.Log.Write(null, "shred", "shred", row.Path, 0, result.Success, result.Message); }
+                catch (Exception ex) { logError ??= ex.Message; }
             }
-            Status = $"已粉碎 {ok} 个文件" + (targets.Count - ok > 0 ? $"，{targets.Count - ok} 个失败（保留在列表中，鼠标悬停查看原因）" : "") + "。";
+            Status = $"已粉碎 {ok} 个文件" + (targets.Count - ok > 0 ? $"，{targets.Count - ok} 个失败（保留在列表中，鼠标悬停查看原因）" : "") + "。"
+                + (logError is null ? "" : $"（写清理历史失败：{logError}）");
         }
         catch (OperationCanceledException)
         {
             Status = $"已取消。已粉碎 {ok} 个文件。";
+        }
+        catch (Exception ex)
+        {
+            // 日志写入失败等：已粉碎的文件已从列表移除，其余保留；不能停在"正在粉碎"看起来像还在进行
+            Status = $"粉碎未完成：{ex.Message}。已粉碎 {ok} 个文件，其余保留在列表中。";
         }
         finally
         {
@@ -189,6 +201,10 @@ public sealed partial class ShredViewModel : ObservableObject
             var (success, message, written) = await FreeSpaceWiper.WipeAsync(drive.Root, progress, ct);
             WipeStatus = message;
             _s.Log.Write(null, "shred", "wipe-free-space", drive.Root, written, success, message);
+        }
+        catch (Exception ex)
+        {
+            WipeStatus = "擦除未完成：" + ex.Message;
         }
         finally
         {

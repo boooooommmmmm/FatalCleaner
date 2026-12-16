@@ -501,47 +501,51 @@ public sealed class PathGuard
                 continue;
             }
 
-            while (true)
+            // 枚举器持有目录句柄：提前结束枚举（取消、异常、调用方只取前几个）时也要释放
+            using (it)
             {
-                FileSystemInfo e;
-                try
+                while (true)
                 {
-                    if (!it.MoveNext()) break;
-                    e = it.Current;
+                    FileSystemInfo e;
+                    try
+                    {
+                        if (!it.MoveNext()) break;
+                        e = it.Current;
+                    }
+                    catch
+                    {
+                        break;
+                    }
+
+                    FileAttributes attr;
+                    try { attr = e.Attributes; }
+                    catch { continue; }
+
+                    if (IsReparsePoint(attr) || IsCloudPlaceholder(attr)) continue;
+
+                    if ((attr & FileAttributes.Directory) != 0)
+                    {
+                        if (recurse) stack.Push(e.FullName);
+                        continue;
+                    }
+
+                    if (!MatchesAny(e.Name, patterns)) continue;
+
+                    var fi = (FileInfo)e;
+                    long len;
+                    DateTime lw;
+                    try
+                    {
+                        len = fi.Length;
+                        lw = fi.LastWriteTimeUtc;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    yield return new FileEntry(fi.FullName, len, lw);
                 }
-                catch
-                {
-                    break;
-                }
-
-                FileAttributes attr;
-                try { attr = e.Attributes; }
-                catch { continue; }
-
-                if (IsReparsePoint(attr) || IsCloudPlaceholder(attr)) continue;
-
-                if ((attr & FileAttributes.Directory) != 0)
-                {
-                    if (recurse) stack.Push(e.FullName);
-                    continue;
-                }
-
-                if (!MatchesAny(e.Name, patterns)) continue;
-
-                var fi = (FileInfo)e;
-                long len;
-                DateTime lw;
-                try
-                {
-                    len = fi.Length;
-                    lw = fi.LastWriteTimeUtc;
-                }
-                catch
-                {
-                    continue;
-                }
-
-                yield return new FileEntry(fi.FullName, len, lw);
             }
         }
     }

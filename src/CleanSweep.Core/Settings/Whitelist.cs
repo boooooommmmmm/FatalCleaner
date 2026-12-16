@@ -82,6 +82,16 @@ public sealed class Whitelist
             dto = new Dto { Paths = _paths.ToList(), RuleIds = _ruleIds.ToList(), ItemIds = _itemIds.ToList() };
         }
         Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-        File.WriteAllText(_file, JsonSerializer.Serialize(dto, new JsonSerializerOptions { WriteIndented = true }));
+        // 临时文件 + 原子替换：写到一半被中断不会留下半个文件（损坏的白名单会被当成空的，用户的排除项就静默丢了）
+        var temp = _file + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(dto, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, _file, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        }
     }
 }

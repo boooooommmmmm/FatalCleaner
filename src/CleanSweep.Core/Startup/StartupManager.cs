@@ -862,7 +862,10 @@ public sealed class StartupManager
                 {
                     try { folder.DeleteTask(taskName, 0); } catch { }
                 }
-                return new StartupChangeResult(false, $"已创建任务但禁用原启动项失败，已回滚：{disable.Message}");
+                // 覆盖更新的旧任务保留时并没有"回滚"：如实说明原启动项仍在运行
+                return new StartupChangeResult(false, existed
+                    ? $"已更新延迟启动任务，但禁用原启动项失败：{disable.Message}。原启动项仍保持启用，可能与延迟任务同时启动；可稍后重试，或删除任务 {OwnTaskFolder}\\{taskName} 后重新设置。"
+                    : $"已创建任务但禁用原启动项失败，已回滚：{disable.Message}");
             }
 
             var message = $"“{item.Name}”将在登录后 {delaySeconds} 秒启动（任务 {OwnTaskFolder}\\{taskName}）。原启动项已禁用，未删除。";

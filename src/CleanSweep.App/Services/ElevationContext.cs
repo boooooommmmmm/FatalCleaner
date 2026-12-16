@@ -80,6 +80,7 @@ public sealed class ElevationContext : INotifyPropertyChanged
         var outcomes = items.ToDictionary(i => i.Id, _ => false, StringComparer.OrdinalIgnoreCase);
         var issues = new List<CleanFailure>();
         bool cancelled = false;
+        bool aborted = false, abortedAtCommit = false, recordsUnsaved = false;
         var messages = new List<string>();
         long bytes = 0;
         var byId = items.ToDictionary(i => i.Id, StringComparer.OrdinalIgnoreCase);
@@ -121,6 +122,24 @@ public sealed class ElevationContext : INotifyPropertyChanged
                         continue;
                     }
                     bytes += payload.QuarantinedBytes;
+                    recordsUnsaved |= payload.RecordsUnsaved;
+                    if (payload.Aborted)
+                    {
+                        // 收尾提交失败时逐项状态都是 done，界面只看状态会把它们当全部完成；中断原因要单独提示
+                        var text = "提权服务" + (payload.AbortedAtCommit ? "清理已完成，但" : "清理中断：") + payload.AbortReason
+                            + (payload.RecordsUnsaved && !payload.AbortedAtCommit ? "；保存清理记录也失败了，隔离区列表要到下次启动才补全" : "");
+                        aborted = true;
+                        abortedAtCommit = payload.AbortedAtCommit;
+                        messages.Add(text);
+                        issues.Add(new("execution", "提权服务", null, text, CleanIssueKind.NotProcessed));
+                    }
+                    else if (payload.RecordsUnsaved)
+                    {
+                        // 批次被取消后收尾提交又失败：没有中止原因，但记录同样没保存下来
+                        var text = "提权服务保存清理记录失败：隔离区列表要到下次启动才补全";
+                        messages.Add(text);
+                        issues.Add(new("execution", "提权服务", null, text, CleanIssueKind.NotProcessed));
+                    }
                     foreach (var result in payload.Results)
                     {
                         if (!outcomes.ContainsKey(result.ItemId)) continue;
@@ -144,7 +163,7 @@ public sealed class ElevationContext : INotifyPropertyChanged
             }
         }
         catch (OperationCanceledException) { cancelled = true; }
-        return new ServiceCleanResult(outcomes, messages, bytes, issues, cancelled);
+        return new ServiceCleanResult(outcomes, messages, bytes, issues, cancelled, aborted, abortedAtCommit, recordsUnsaved);
     }
 
     /// <summary>以管理员身份重新启动本程序。返回 null 表示新实例已启动（调用方应退出），否则为失败原因。</summary>
@@ -168,4 +187,5 @@ public sealed class ElevationContext : INotifyPropertyChanged
     }
 }
 
-public sealed record ServiceCleanResult(Dictionary<string, bool> Outcomes, List<string> Messages, long QuarantinedBytes, List<CleanFailure> Issues, bool Cancelled);
+public sealed record ServiceCleanResult(Dictionary<string, bool> Outcomes, List<string> Messages, long QuarantinedBytes, List<CleanFailure> Issues, bool Cancelled,
+    bool Aborted = false, bool AbortedAtCommit = false, bool RecordsUnsaved = false);

@@ -123,7 +123,7 @@ public sealed class AppInventory
 
         foreach (var key in UninstallKeys)
         {
-            foreach (var view in key.StartsWith("HKLM") ? new[] { RegistryView.Registry64, RegistryView.Registry32 } : new[] { RegistryView.Registry64 })
+            foreach (var view in key.StartsWith("HKLM", StringComparison.Ordinal) ? new[] { RegistryView.Registry64, RegistryView.Registry32 } : new[] { RegistryView.Registry64 })
             {
                 ct.ThrowIfCancellationRequested();
                 try

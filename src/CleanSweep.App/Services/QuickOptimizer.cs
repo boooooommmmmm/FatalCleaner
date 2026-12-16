@@ -34,7 +34,7 @@ internal sealed class QuickOptimizer(AppServices services)
 
         var memoryMessage = request.ReleaseStandby ? "内存操作尚未执行" : "未清空待机缓存；显示的是系统可用内存变化";
         var memorySucceeded = false;
-        if (!report.Cancelled && !ct.IsCancellationRequested && request.ReleaseStandby)
+        if (!report.Cancelled && !report.Aborted && !ct.IsCancellationRequested && request.ReleaseStandby)
         {
             progress.Report(new("正在处理内存", "仅释放低优先级待机缓存", 90));
             if (!services.Elevation.IsElevated) memoryMessage = "内存操作已跳过：需要管理员权限";
@@ -51,7 +51,7 @@ internal sealed class QuickOptimizer(AppServices services)
         }
         report.Cancelled |= ct.IsCancellationRequested;
         var after = await Task.Run(ReadMemory, CancellationToken.None).ConfigureAwait(false);
-        progress.Report(new(report.Cancelled ? "已停止" : "处理完成", "统计实际结果", 100));
+        progress.Report(new(report.Cancelled ? "已停止" : report.Aborted ? "已中断" : "处理完成", "统计实际结果", 100));
         return new(report, before, after, boot?.BootTimeMs / 1000.0, memoryMessage, eligible.Sum(i => i.Files.Count), memorySucceeded);
     }
 

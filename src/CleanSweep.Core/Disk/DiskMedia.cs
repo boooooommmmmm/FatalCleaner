@@ -46,7 +46,7 @@ public static class DiskMedia
         try
         {
             var root = Path.GetPathRoot(Path.GetFullPath(path));
-            if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\")) return null;
+            if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return null;
             return SolidStateProbe(root);
         }
         catch

@@ -277,7 +277,9 @@
         { "path": "%AppData%\\Code - Insiders\\CachedExtensionVSIXs", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "已下载的扩展安装包" },
         { "path": "%AppData%\\Code - Insiders\\Code Cache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "脚本编译缓存" },
         { "path": "%AppData%\\Code - Insiders\\GPUCache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "GPU 着色器缓存" },
-        { "path": "%AppData%\\Code - Insiders\\logs", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "运行日志", "minAgeDays": 7}
+        { "path": "%AppData%\\Code - Insiders\\logs", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "运行日志", "minAgeDays": 7},
+        { "path": "%AppData%\\Code - Insiders", "kind": "directory", "risk": "high", "when": "uninstalled", "description": "VS Code Insiders 用户设置、快捷键与扩展状态，应用已卸载" },
+        { "path": "%UserProfile%\\.vscode-insiders", "kind": "directory", "risk": "high", "when": "uninstalled", "description": "VS Code Insiders 扩展目录，应用已卸载" }
       ]
     },
     {

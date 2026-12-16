@@ -13,6 +13,7 @@ internal static class UpdateInstallGuard
             {
                 QuickOptimizeViewModel page => page.IsBusy,
                 CleanPageViewModel page => page.IsBusy,
+                AgentSpaceViewModel page => page.IsBusy,
                 DuplicatesViewModel page => page.IsBusy,
                 DiskViewModel page => page.IsBusy,
                 UninstallViewModel page => page.IsBusy,

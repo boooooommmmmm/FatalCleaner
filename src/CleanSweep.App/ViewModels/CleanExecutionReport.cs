@@ -34,7 +34,7 @@ public sealed record CleanItemSummary(string Id, string ModuleId, string Name, s
 
 /// <summary>一次执行的独立快照；界面筛选不改变导出内容和重新扫描范围。</summary>
 public sealed record CleanExecutionReport(DateTime FinishedUtc, string Page, string AppVersion,
-    string BatchId, bool Cancelled, string Summary, IReadOnlyList<CleanItemSummary> Items,
+    string BatchId, bool Cancelled, bool Aborted, string Summary, IReadOnlyList<CleanItemSummary> Items,
     IReadOnlyList<CleanReportRow> Rows, IReadOnlyList<string> Notes)
 {
     public IReadOnlySet<string> IncompleteIds => Items.Where(i => !i.Complete).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
@@ -63,7 +63,7 @@ public sealed record CleanExecutionReport(DateTime FinishedUtc, string Page, str
                 details.Add(new(item.Id, item.DisplayName, item.Path, CleanIssueKind.NotProcessed, "未取得完整处理结果。"));
         }
         return new(DateTime.UtcNow, page, typeof(CleanExecutionReport).Assembly.GetName().Version?.ToString() ?? "unknown", local.BatchId,
-            local.Cancelled, summary, items, details,
+            local.Cancelled, local.Aborted, summary, items, details,
             serviceIds.Count > 0 ? ["服务结果包含逐项摘要；文件失败明细最多 50 条/请求，未返回的明细不能从本报告还原。未知计数为 null，不代表没有执行操作。"] : []);
     }
 }

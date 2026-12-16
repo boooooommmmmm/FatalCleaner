@@ -118,9 +118,20 @@ public sealed class CleanSweepDb : IDisposable
         {
             if (_bulkDepth++ == 0)
             {
-                _bulkConn = new SqliteConnection(_connectionString);
-                _bulkConn.Open();
-                _bulkTx = _bulkConn.BeginTransaction();
+                var conn = new SqliteConnection(_connectionString);
+                try
+                {
+                    conn.Open();
+                    _bulkTx = conn.BeginTransaction();
+                }
+                catch
+                {
+                    // 不能留下半初始化的批量状态：否则之后每次 Open() 都会拿到这条没打开的连接
+                    _bulkDepth--;
+                    conn.Dispose();
+                    throw;
+                }
+                _bulkConn = conn;
                 _bulkOps = 0;
             }
         }
@@ -140,15 +151,29 @@ public sealed class CleanSweepDb : IDisposable
             if (_leaseDepth == 0 && _bulkOps >= BulkCommitEvery) commitNow = true;
         }
 
-        if (commitNow) CommitAndRestart();
-        Monitor.Exit(conn);
+        // 提交失败也要归还连接监视器：否则其他线程的 Open() 永远等不到，界面读隔离区与日志会卡死
+        try
+        {
+            if (commitNow) CommitAndRestart();
+        }
+        finally
+        {
+            Monitor.Exit(conn);
+        }
     }
+
+    /// <summary>测试用：周期提交前的钩子，抛异常可模拟提交失败。</summary>
+    internal Action? BeforePeriodicCommit { get; set; }
+
+    /// <summary>测试用：最外层批量收尾提交前的钩子，抛异常可模拟收尾提交失败。</summary>
+    internal Action? BeforeFinalCommit { get; set; }
 
     private void CommitAndRestart()
     {
         lock (_lock)
         {
             if (_bulkConn is null || _bulkTx is null) return;
+            BeforePeriodicCommit?.Invoke();
             _bulkTx.Commit();
             _bulkTx.Dispose();
             _bulkTx = _bulkConn.BeginTransaction();
@@ -174,6 +199,7 @@ public sealed class CleanSweepDb : IDisposable
             {
                 try
                 {
+                    BeforeFinalCommit?.Invoke();
                     _bulkTx?.Commit();
                 }
                 finally

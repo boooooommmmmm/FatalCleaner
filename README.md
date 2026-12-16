@@ -4,11 +4,11 @@
 
 ## 当前状态
 
-截至 2026-12-15，已发布版本为 **v0.26.0**：新增“AI agent / harness 清理”页，清理后没清完的项目显示实际剩余占用，详见 [v0.26.0 发布说明](docs/releases/发布说明-v0.26.0.md)。上一版 v0.25.1 修复了 v0.25.0 发布后复审发现的两项清理保护问题（其他用户与无归属的隔离记录可能被自动维护淘汰、.NET 构建产物恢复旧勾选），详见 [v0.25.1 发布说明](docs/releases/发布说明-v0.25.1.md)。v0.25.0 优先修复了开发依赖误清理问题，并加入 .NET 构建产物预览与程序更新缓存管理，详见 [v0.25.0 发布说明](docs/releases/发布说明-v0.25.0.md)。一键优化首页、系统清理、残留与注册表检查、隔离区、系统工具和自动更新等功能已实现。发布时本地 780 项测试通过，发布包与公开更新清单已验证；真实管理员 / SYSTEM 升级、多用户、断电恢复和 ARM64 仍需专门验收。
+截至 2026-12-16，已发布版本为 **v0.26.1**：提权服务配置移到受保护目录、清理中断与记录失败如实提示，并修复多项界面与脚本问题，详见 [v0.26.1 发布说明](docs/releases/发布说明-v0.26.1.md)。上一版 v0.26.0 新增“AI agent / harness 清理”页，清理后没清完的项目显示实际剩余占用，详见 [v0.26.0 发布说明](docs/releases/发布说明-v0.26.0.md)。v0.25.1 修复了 v0.25.0 发布后复审发现的两项清理保护问题（其他用户与无归属的隔离记录可能被自动维护淘汰、.NET 构建产物恢复旧勾选），详见 [v0.25.1 发布说明](docs/releases/发布说明-v0.25.1.md)。一键优化首页、系统清理、残留与注册表检查、隔离区、系统工具和自动更新等功能已实现。发布时本地 875 项测试通过，发布包与公开更新清单已验证；真实管理员 / SYSTEM 升级、多用户、断电恢复和 ARM64 仍需专门验收。
 
 入口：[文档索引](docs/README.md) · [当前状态](docs/当前状态.md) · [后续开发计划](docs/后续开发计划.md) · [发布流程](docs/发布流程.md) · [v0.26.0 发布验收](docs/releases/发布验收-v0.26.0.md)。
 
-[单文件免安装版](docs/单文件免安装与升级兼容-2026-10-07.md)已发布：新用户只需 `FatalCleaner.exe`；旧用户继续从原 `CleanSweep.exe` 通过兼容 ZIP 更新，沿用数据、快捷方式与服务。两种附件均可在 [GitHub Release](https://github.com/boooooommmmmm/FatalCleaner/releases/tag/v0.26.0) 下载。
+[单文件免安装版](docs/单文件免安装与升级兼容-2026-10-07.md)已发布：新用户只需 `FatalCleaner.exe`；旧用户继续从原 `CleanSweep.exe` 通过兼容 ZIP 更新，沿用数据、快捷方式与服务。两种附件均可在 [GitHub Release](https://github.com/boooooommmmmm/FatalCleaner/releases/tag/v0.26.1) 下载。
 
 v0.25.0 起加入开发依赖保护：已识别的 NuGet、Maven、Gradle、Cargo 等依赖仓库、部分运行环境和工具链不会被清理，也不能通过移动父目录绕过；开发缓存至少需要手动确认，且每次扫描后重新勾选。事故经过、依赖恢复与防护边界见 [NuGet 依赖误清理事故与防护](docs/NuGet依赖误清理事故与防护-2026-10-08.md)。仍在使用旧版 EXE 的用户需要升级后才获得这些保护。
 
@@ -78,7 +78,7 @@ dotnet run --project src/CleanSweep.App
 ```powershell
 powershell -NoProfile -File tools/verify.ps1 -Configuration Release
 # 可选：同时核对本地发布目录的安装清单、二进制版本和 ZIP 的签名/大小/哈希
-powershell -NoProfile -File tools/verify.ps1 -Configuration Release -PackageDir publish/win-x64-0.26.0 -ReleaseZip publish/FatalCleaner-win-x64-0.26.0.zip
+powershell -NoProfile -File tools/verify.ps1 -Configuration Release -PackageDir publish/win-x64-0.26.1 -ReleaseZip publish/FatalCleaner-win-x64-0.26.1.zip
 ```
 
 结果保存在 `artifacts/verification/<配置>/`（JSON 摘要和 TRX）。GitHub Actions 对 push / pull_request 使用相同入口运行 Debug、Release，两端均只用公钥验签。验证不读取私钥或发布令牌，不安装服务，也不发布版本；真实管理员/SYSTEM 场景仍需虚拟机验收。
@@ -103,6 +103,8 @@ powershell -File tools/install.ps1            # 管理员：复制到 Program Fi
 iscc installer\CleanSweep.iss                 # 或用 Inno Setup 6 生成安装器（同样的步骤）
 powershell -File tools/uninstall.ps1 [-RemoveData]
 ```
+
+`-RemoveData` 会同时删除 `%ProgramData%\CleanSweep` 和服务配置目录 `%ProgramData%\CleanSweep.Elevation`。手工重置或重装时两个目录都要删：只删数据目录不会清掉登记用户与可信客户端路径，旧配置会在下次安装时保留。
 
 ### 签名状态
 
@@ -184,7 +186,7 @@ docs/                     产品设计文档与审查报告
 - 普通文件清理先移入同卷隔离区 `$CleanSweep.Quarantine`，默认保留 30 天，超容量可能提前淘汰；永久删除、回收站清空、粉碎与系统命令另行说明恢复边界
 - 清理前重新核对文件路径、大小、修改时间，扫描后发生变化的文件跳过
 - 递归遍历与删除永不进入 Junction、符号链接、挂载点，包括扫描根目录本身；删除前向内核查询文件真实路径，与逻辑路径不一致即拒绝
-- 隔离区目录创建时重设 ACL，只允许 SYSTEM、Administrators 与当前用户访问，防止其他本地用户篡改待恢复内容
+- 隔离区目录创建时重设 ACL，只允许 SYSTEM、Administrators、当前用户与 `elevation.json` 登记的用户访问，防止其他本地用户篡改待恢复内容
 - 用户配置文件中的注册表 hive（NTUSER.DAT、UsrClass.dat）、凭据、DPAPI 密钥、开始菜单永远拒绝
 - 临时目录只清理 24 小时前的文件，正在使用的临时文件不会被触碰；文件搬走后变空的子目录以非递归方式删除，绝不误删有内容的目录
 - 回收站清空不经过隔离区，因此列为“建议确认”，默认不勾选
@@ -199,7 +201,7 @@ docs/                     产品设计文档与审查报告
 - 签名校验用 WinVerifyTrust 同时检查内嵌签名与系统 catalog 签名，WHQL 第三方驱动签名不算作微软自带
 - 隔离区的移入、恢复都是句柄级操作：先打开源对象与目标目录向内核核对真实路径，再用同一句柄重命名，检查与移动之间没有可被 Junction 抢占的窗口
 - 隔离区索引视为不可信输入：删除或恢复前重新推导路径并要求位于本卷隔离区批次目录之下；每个隔离项旁有元数据文件，索引丢失时启动自动重建
-- 提权运行时数据目录为 `%ProgramData%\CleanSweep`，权限限制为 SYSTEM、Administrators 与当前用户；非提权（调试）运行使用 `%LocalAppData%\CleanSweep`
+- 提权运行时数据目录为 `%ProgramData%\CleanSweep`，权限限制为 SYSTEM、Administrators、当前用户与 `elevation.json` 登记的用户；非提权（调试）运行使用 `%LocalAppData%\CleanSweep`
 - 注册表备份还原前校验 .reg 文件只包含当初备份的键及其子键
 - 整目录清理前重新度量目录，与扫描时不一致即拒绝；目标不得包含受保护对象或白名单路径
 - 系统命令只能引用代码中固定的操作表（命令 + 参数精确匹配），命令与回收站类目标至少为"建议确认"级；命令一旦启动不强杀，只等待其结束，90 分钟上限
@@ -212,7 +214,8 @@ docs/                     产品设计文档与审查报告
 - 注册表值 / 键、服务、计划任务条目在扫描时记录内容快照，删除前重算比对，扫描后被改写（软件重装等）即拒绝并要求重新扫描；计划任务备份带 SHA-256 sidecar，可在设置中恢复
 - 服务优化的“恢复”只针对本程序改过并记录了原始启动类型的服务，绝不把系统默认手动 / 禁用的服务设成自动启动；提权运行时重启资源管理器用普通用户令牌启动新 explorer
 - 界面以普通权限运行；提权服务只接受枚举型指令，条目 ID 是哈希而不是路径，服务按规则 ID 自己重新扫描后只执行 ID 匹配、内容快照与用户确认时一致、“安全”级、文件 / 目录类的条目，并逐条回报结果；隔离项记录归属用户，服务按归属与对象标识授权恢复 / 删除
-- 威胁模型：数据目录 %ProgramData%\CleanSweep 的 ACL 只给 SYSTEM、Administrators 与安装用户，其写入者视为可信；索引、sidecar 与备份文件仍做一致性与范围校验（防单点篡改、防越界），但不宣称能抵御同账户进程对三者的一致篡改
+- 威胁模型：数据目录 %ProgramData%\CleanSweep 的 ACL 只给 SYSTEM、Administrators 与 `elevation.json` 登记的用户（安装提权服务时登记的安装用户），其写入者视为可信；服务配置本身放在与数据目录并列的 `%ProgramData%\CleanSweep.Elevation` 里，只有 SYSTEM 与 Administrators 可写，登记用户只读；索引、sidecar 与备份文件仍做一致性与范围校验（防单点篡改、防越界），但不宣称能抵御同账户进程对三者的一致篡改
+- 服务配置放在数据目录之外，是因为登记用户对数据目录有完全控制，可以改名或删除里面的任何子目录；配置目录的核对、收编、设置权限与文件读写都作用在同一个目录句柄上，中途目录被改名或换成联接只会让这次操作失败，改不到别处；这层保护依赖 `%ProgramData%` 的默认权限（标准用户能在其中新建子项，但不能删除或改名别人的子目录）。升级前旧配置在数据目录里，登记用户可写，升级后第一次提权运行时才收紧并迁走，此前的信任无法收回；标准用户或登记用户可以让安装、服务启动或界面读取配置失败（预建非空目录、以不共享的方式占用配置目录或配置文件、以只共享读的方式占用它们会挡住安装、收编前已持有的句柄在收编后仍可往目录里加文件）：读不到配置时界面按没有登记用户收紧数据目录或隔离区根，其他登记用户的普通权限界面要等服务下次启动补回；但不能借此让任何内容被采信
 - 规则库、指纹库、弹窗规则只加载签名清单（ECDSA P-256）中列出且哈希一致的文件，清单外的文件不加载、被改动的数据集整个拒绝；在线更新只接受 https、可信签名、更高版本，落盘后再完整校验一次才切换
 - 程序自更新的执行者是安装目录里已有的程序，不运行用户可写目录里下载来的程序；压缩包以独占方式打开、先哈希后解压用同一个流；替换事务式且失败自动还原，不跟随重解析点，只动安装清单里的文件
 - 文件粉碎与空闲空间擦除不经隔离区、不可恢复：粉碎只接受通过护栏的普通文件并在 SSD 上明确提示；空闲空间擦除只对确认为机械盘的卷提供

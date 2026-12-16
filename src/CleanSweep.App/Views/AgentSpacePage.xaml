@@ -19,7 +19,7 @@
             <TextBlock Text="AI agent / harness 清理" Style="{StaticResource Text.Title}"/>
             <TextBlock Text="统计 Claude Code、Codex、Cursor、VS Code 扩展等 AI 代理与运行环境的数据目录占用。"
                        Style="{StaticResource Text.Subtitle}" Margin="0,4,0,0"/>
-            <TextBlock Text="每一项都可以点红色“清理”单独清理，内容先移入隔离区，可恢复；缓存、日志和会话记录也可以勾选后批量清理。统计为文件逻辑大小，不跟随重解析点；虚拟磁盘按文件大小计。"
+            <TextBlock Text="每一项都可以点红色“清理”单独清理（受保护的开发运行环境除外），内容先移入隔离区，可恢复；缓存、日志和会话记录也可以勾选后批量清理。统计为文件逻辑大小，不跟随重解析点；虚拟磁盘按文件大小计。"
                        Style="{StaticResource Text.Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
         </StackPanel>
 
@@ -95,6 +95,7 @@
                                                             VerticalAlignment="Top" Margin="8,0,0,0"/>
                                                     <Button Grid.Column="3" Content="清理" Style="{StaticResource Button.Link}" Foreground="{StaticResource Brush.Danger}"
                                                             VerticalAlignment="Top" Margin="8,0,0,0" ToolTip="只清理这一项；点击后会再次确认，内容先移入隔离区"
+                                                            IsEnabled="{Binding CanClean}"
                                                             AutomationProperties.Name="{Binding Label, StringFormat=清理 {0}}"
                                                             Command="{Binding DataContext.CleanRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                             CommandParameter="{Binding}"/>

@@ -98,6 +98,12 @@ public sealed partial class ShellViewModel : ObservableObject
     private void RelaunchElevated()
     {
         if (Elevation.IsElevated || Home.IsBusy) return;
+        // 其他页面正在执行任务时不能重启：进程退出会把清理、隔离区批量操作直接截断
+        if (UpdateInstallGuard.BlockReason(Items.Where(i => i.Page != Home)) is { } reason)
+        {
+            MessageBox.Show($"{reason}，请等它结束后再以管理员身份重新启动。", "FatalCleaner", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var err = ElevationContext.RelaunchElevated();
         if (err is not null)
         {
@@ -218,9 +224,18 @@ public sealed partial class ShellViewModel : ObservableObject
     public void ScanResidueFor(string appName)
     {
         if (Home.IsBusy) return;
+        var previous = _s.ResidueOptions.OnlyAppName;
         _s.ResidueOptions.OnlyAppName = appName;
         NavigateTo("残留清理");
-        if (_residuePage.ScanCommand.CanExecute(null)) _residuePage.ScanCommand.Execute(null);
+        if (_residuePage.ScanCommand.CanExecute(null))
+        {
+            _residuePage.ScanCommand.Execute(null);
+            return;
+        }
+        // 残留清理页正在扫描或清理，定向扫描没有开始：撤销刚设的过滤条件，否则下一次全量扫描会被悄悄限定到这个应用
+        _s.ResidueOptions.OnlyAppName = previous;
+        MessageBox.Show("残留清理页面正在扫描或清理。请等待完成后，再从软件卸载页发起定向扫描。",
+            "当前任务尚未结束", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     public void NavigateTo(string title)

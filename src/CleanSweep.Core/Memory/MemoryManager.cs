@@ -149,7 +149,16 @@ public sealed class MemoryManager
             try { first[p.Id] = p.TotalProcessorTime; } catch { }
         }
         var sw = Stopwatch.StartNew();
-        await Task.Delay(sampleMs, ct).ConfigureAwait(false);
+        try
+        {
+            await Task.Delay(sampleMs, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 采样等待被取消：已打开的进程句柄不能留给终结器
+            foreach (var p in procs) p.Dispose();
+            throw;
+        }
         var elapsed = sw.Elapsed.TotalMilliseconds * System.Environment.ProcessorCount;
 
         var rows = new List<ProcessInfoRow>();

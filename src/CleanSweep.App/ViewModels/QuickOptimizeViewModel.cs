@@ -111,7 +111,7 @@ public sealed partial class QuickOptimizeViewModel : ObservableObject
             var report = result.Report;
             ++_generation; // 实际任务已返回，排队中的阶段回调不得覆盖结果展示状态。
             var remaining = _minimumPresentation - _clock.GetElapsedTime(started);
-            var completedNormally = !report.Cancelled && report.IncompleteItemIds.Count == 0 && report.Failures.Count == 0
+            var completedNormally = !report.Cancelled && !report.Aborted && report.IncompleteItemIds.Count == 0 && report.Failures.Count == 0
                 && (!request.ReleaseStandby || result.MemorySucceeded);
             if (animate && completedNormally && !ct.IsCancellationRequested && remaining > TimeSpan.Zero)
             {
@@ -132,15 +132,22 @@ public sealed partial class QuickOptimizeViewModel : ObservableObject
             BootSeconds = result.BootSeconds ?? double.NaN;
             MemoryDetail = $"可用内存：{(result.MemoryBefore is { } before ? Format.Bytes(before) : "未读取")} → {(result.MemoryAfter is { } after ? Format.Bytes(after) : "未读取")}";
             MemoryMessage = result.MemoryMessage;
+            if (report.Aborted) Issues.Add(new CleanFailure("execution", "本次整理", null, report.AbortReason ?? "清理中断", CleanIssueKind.NotProcessed));
             foreach (var issue in report.Failures.Concat(report.SkippedDetails).Concat(report.InUseFiles)) Issues.Add(issue);
             HasResult = true;
             ShowCompletionEffect = completedNormally && (report.FilesQuarantined > 0 || report.FreedBytes > 0 || result.MemorySucceeded);
             Headline = report.Cancelled ? "已停止，已处理的文件可恢复"
+                : report.Aborted ? (report.RecordsUnsaved ? (report.AbortedAtCommit ? "整理完成，但记录未能保存" : "整理中断，记录也未能保存") : "整理中断，已处理的文件可恢复")
                 : request.ReleaseStandby && !result.MemorySucceeded ? "处理结束，内存操作未完成"
                 : report.IncompleteItemIds.Count > 0 ? "整理完成，部分项目已保留"
                 : report.FilesQuarantined == 0 && !result.MemorySucceeded ? "检查完成，暂无需要处理的文件" : "整理完成";
-            Stage = report.Cancelled ? "已取消" : "本次结果";
-            Detail = "文件在隔离区保留至到期或手动永久删除；本次未自动调整启动项。";
+            Stage = report.Cancelled ? "已取消" : report.Aborted ? "已中断" : "本次结果";
+            Detail = report.Aborted ? (report.RecordsUnsaved
+                    ? (report.AbortedAtCommit
+                        ? $"文件已全部移入隔离区，但保存清理记录失败（{report.AbortReason}）。隔离区列表要到下次启动才完整。"
+                        : $"清理中断（{report.AbortReason}），保存清理记录也失败了。隔离区列表要到下次启动才完整。")
+                    : $"清理中断：{report.AbortReason}。未处理的文件保持原样，可稍后重试。")
+                : "文件在隔离区保留至到期或手动永久删除；本次未自动调整启动项。" + (report.RecordsUnsaved ? "保存清理记录失败，隔离区列表要到下次启动才完整。" : "");
             ResultSummary = $"候选 {result.Candidates:N0} 个文件 · 已隔离 {report.FilesQuarantined:N0} 个 · 问题记录 {Issues.Count:N0} 条";
             Progress = report.Cancelled ? Progress : 100;
         }

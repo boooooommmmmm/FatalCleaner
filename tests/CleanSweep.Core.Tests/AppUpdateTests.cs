@@ -65,6 +65,31 @@ public sealed class AppUpdateTests : IDisposable
     }
 
     [Fact]
+    public void Service_restart_failure_after_update_is_reported_as_a_warning()
+    {
+        var install = _t.Dir("install-warn");
+        File.WriteAllText(Path.Combine(install, "CleanSweep.exe"), "old");
+        AppUpdater.WriteInstallManifest(Path.Combine(install, AppUpdater.InstallManifestName), new[] { "CleanSweep.exe" });
+        var source = _t.Dir("source-warn");
+        File.WriteAllText(Path.Combine(source, "CleanSweep.exe"), "new");
+        var warnings = new List<string>();
+
+        // 替换本身成功，只是提权服务没能重新启动：不能只记进日志而没人看到
+        Assert.Null(AppUpdater.ApplyStaged(source, install, new FailingStartService(), warnings: warnings));
+
+        Assert.Equal("new", File.ReadAllText(Path.Combine(install, "CleanSweep.exe")));
+        Assert.Contains(warnings, w => w.Contains("提权服务"));
+    }
+
+    private sealed class FailingStartService : IUpdateServiceControl
+    {
+        public bool IsInstalled => true;
+        public bool IsRunning => true;
+        public void Stop(TimeSpan timeout) { }
+        public void Start(TimeSpan timeout) => throw new InvalidOperationException("服务启动失败");
+    }
+
+    [Fact]
     public void Update_source_resolves_github_repo_or_https_root_only()
     {
         var gh = UpdateSources.Resolve("someone/CleanSweep");

@@ -45,16 +45,21 @@ public static class FileShredder
         var physical = guard.VerifyPhysical(full);
         if (!physical.Allowed) return new ShredResult(full, false, physical.Reason!);
 
+        // 只读属性只是为了能以读写方式打开而临时清掉；开始覆写之前失败（打不开、拒绝粉碎、取消）都要恢复原状
+        var wasReadOnly = (fi.Attributes & FileAttributes.ReadOnly) != 0;
+        var overwriteStarted = false;
         try
         {
-            if ((fi.Attributes & FileAttributes.ReadOnly) != 0) fi.Attributes &= ~FileAttributes.ReadOnly;
-            var length = fi.Length;
+            if (wasReadOnly) fi.Attributes &= ~FileAttributes.ReadOnly;
             using (var fs = new FileStream(full, FileMode.Open, FileAccess.ReadWrite, FileShare.None, ChunkSize, FileOptions.WriteThrough))
             {
+                var length = fs.Length;
                 // 硬链接不是重解析点，路径检查看不出来：同一个文件对象若还有其他名字，覆写会把用户没选的那些也毁掉
                 var links = HardLinkCount(fs.SafeFileHandle);
-                if (links is null) return new ShredResult(full, false, "无法读取文件的硬链接数，拒绝粉碎");
-                if (links > 1) return new ShredResult(full, false, $"该文件有 {links} 个硬链接（其他路径下是同一个文件），粉碎会同时破坏它们，拒绝");
+                if (links is null || links > 1)
+                    return links is null
+                        ? new ShredResult(full, false, "无法读取文件的硬链接数，拒绝粉碎")
+                        : new ShredResult(full, false, $"该文件有 {links} 个硬链接（其他路径下是同一个文件），粉碎会同时破坏它们，拒绝");
                 var buffer = new byte[ChunkSize];
                 for (var pass = 0; pass < passes; pass++)
                 {
@@ -66,6 +71,8 @@ public static class FileShredder
                         ct.ThrowIfCancellationRequested();
                         var n = (int)Math.Min(ChunkSize, remaining);
                         FillPattern(buffer.AsSpan(0, n), pass);
+                        // 从这里起文件内容可能已被改动：之后任何失败都不能再声称"文件未改动"
+                        overwriteStarted = true;
                         fs.Write(buffer, 0, n);
                         remaining -= n;
                         progress?.Report(length - remaining);
@@ -86,11 +93,16 @@ public static class FileShredder
         }
         catch (OperationCanceledException)
         {
-            return new ShredResult(full, false, "已取消（文件内容已被部分覆写，不可恢复）");
+            return new ShredResult(full, false, overwriteStarted ? "已取消（文件内容已被部分覆写，不可恢复）" : "已取消（尚未开始覆写，文件未改动）");
         }
         catch (Exception ex)
         {
-            return new ShredResult(full, false, ex.Message);
+            // 第一次写就中途失败（磁盘满、I/O 错误）时内容可能已被部分覆写，不能只给底层异常消息
+            return new ShredResult(full, false, overwriteStarted ? ex.Message + "（文件内容可能已被部分覆写，不可恢复）" : ex.Message);
+        }
+        finally
+        {
+            if (wasReadOnly && !overwriteStarted) { try { fi.Attributes |= FileAttributes.ReadOnly; } catch { } }
         }
     }
 

@@ -52,20 +52,25 @@ public sealed record ElevationRequest(
 public sealed record ElevationResponse(
     [property: JsonPropertyName("ok")] bool Success,
     [property: JsonPropertyName("msg")] string Message,
-    [property: JsonPropertyName("payload")] string? Payload = null);
+    [property: JsonPropertyName("payload")] string? Payload = null,
+    /// <summary>隔离项恢复 / 删除已完成，但服务侧索引标记没写进去（记录留到下次启动核对时清理）。旧服务不带这个字段。</summary>
+    [property: JsonPropertyName("indexPending")] bool IndexPending = false);
 
-/// <summary>长度前缀 + UTF-8 JSON 的帧格式。单帧上限 64 KB，超长即断开。</summary>
+/// <summary>长度前缀 + UTF-8 JSON 的帧格式。请求帧上限 64 KB，响应帧上限 <see cref="MaxResponseBytes"/>，超长即断开。</summary>
 public static class ElevationProtocol
 {
     public const string DefaultPipeName = "CleanSweep.Elevation.v1";
     public const int MaxFrameBytes = 64 * 1024;
 
+    /// <summary>响应帧上限。一次规则清理最多 500 条结果加 50 条失败明细，带原因的结果每条约 160 字节；沿用 64 KB 会在执行完之后把结果整个丢掉。</summary>
+    public const int MaxResponseBytes = 1024 * 1024;
+
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    public static async Task WriteAsync<T>(Stream stream, T message, CancellationToken ct)
+    public static async Task WriteAsync<T>(Stream stream, T message, CancellationToken ct, int maxBytes = MaxFrameBytes)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(message, Json);
-        if (bytes.Length > MaxFrameBytes) throw new InvalidOperationException("消息过长");
+        if (bytes.Length > maxBytes) throw new InvalidOperationException("消息过长");
         var len = BitConverter.GetBytes(bytes.Length);
         await stream.WriteAsync(len, ct).ConfigureAwait(false);
         await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
@@ -73,12 +78,12 @@ public static class ElevationProtocol
     }
 
     /// <summary>读取一帧。对方断开返回 null；帧长非法抛出 <see cref="InvalidDataException"/>。</summary>
-    public static async Task<T?> ReadAsync<T>(Stream stream, CancellationToken ct) where T : class
+    public static async Task<T?> ReadAsync<T>(Stream stream, CancellationToken ct, int maxBytes = MaxFrameBytes) where T : class
     {
         var lenBuf = new byte[4];
         if (!await ReadExactlyAsync(stream, lenBuf, ct).ConfigureAwait(false)) return null;
         var len = BitConverter.ToInt32(lenBuf);
-        if (len <= 0 || len > MaxFrameBytes) throw new InvalidDataException($"非法帧长度 {len}");
+        if (len <= 0 || len > maxBytes) throw new InvalidDataException($"非法帧长度 {len}");
         var buf = new byte[len];
         if (!await ReadExactlyAsync(stream, buf, ct).ConfigureAwait(false)) return null;
         try

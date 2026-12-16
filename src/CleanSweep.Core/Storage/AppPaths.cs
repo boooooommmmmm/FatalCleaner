@@ -1,3 +1,5 @@
+using System.Security.Principal;
+using CleanSweep.Core.Elevation;
 using CleanSweep.Core.Safety;
 
 namespace CleanSweep.Core.Storage;
@@ -92,13 +94,60 @@ public static class AppPaths
 
     public const string QuarantineFolderName = "$CleanSweep.Quarantine";
 
+    /// <summary>提权运行时登记的交互用户（elevation.json 里的账户 SID）；普通权限运行时为 null。</summary>
+    public static IReadOnlyList<SecurityIdentifier>? TrustedSids { get; private set; }
+
     /// <summary>创建数据目录。提权模式下目录必须可信（所有者与 ACL 校验），否则抛出异常由界面提示。</summary>
     public static void EnsureCreated()
     {
         if (Elevated)
+        {
+            // 先按最严格的规则核对 / 收紧（只有 SYSTEM、Administrators 与当前用户），通过后目录里的 elevation.json 才可信；
+            // 再把其中登记的交互用户当作可信主体补进 ACL：别的管理员提权运行或服务启动时不会把他们修掉
             ProtectedDirectory.EnsureTrusted(DataDir);
+            TrustedSids = ElevationConfig.Load().RegisteredSids();
+            ProtectedDirectory.EnsureTrusted(DataDir, trustedSids: TrustedSids);
+            // 与 --install 一致把所有者规范成 Administrators：目录由普通权限实例创建、再迁移过来时，服务（SYSTEM）才认它
+            ProtectedDirectory.TrySetTrustedOwner(DataDir);
+        }
         else
+        {
             Directory.CreateDirectory(DataDir);
+            // 与机器数据目录共用时，登记的其他用户也是可信主体：隔离区根的 ACL 里不能把他们修掉。
+            // 配置文件本身要先通过所有者与写权限核对，读不到就按没有登记处理
+            if (string.Equals(DataDir, MachineDataDir, StringComparison.OrdinalIgnoreCase))
+                TrustedSids = ElevationConfig.Load().RegisteredSids();
+        }
         Directory.CreateDirectory(LogDir);
+    }
+
+    /// <summary>
+    /// 提权服务启动时创建 / 校验数据目录，返回可信任的交互用户 SID。三步：先严格核对所有者（SYSTEM / Administrators / 当前身份），
+    /// 再按最严格的规则收紧一次——通过后目录里的 elevation.json 才可信；最后把其中登记的交互用户当作可信主体核对并补进 ACL，
+    /// 否则服务会把安装用户从 ACL 里修掉，普通权限界面就无法共用同一份索引。数据目录的所有者不接受登记用户：谁能改这个目录，谁就能改服务配置。
+    /// <paramref name="requireRegistration"/> 为 true（由 SCM 启动）时，没有登记用户就拒绝启动：
+    /// 数据目录被删或配置丢失后，空配置启动会把普通权限界面锁在目录外面，隔离区根也会变成只有 SYSTEM 能写。
+    /// </summary>
+    public static IReadOnlyList<SecurityIdentifier> EnsureCreatedForService(Func<IEnumerable<string>> loadRegisteredSids, bool requireRegistration = true)
+    {
+        if (!Elevated) throw new InvalidOperationException("提权服务必须以管理员或 SYSTEM 身份运行");
+        var dir = DataDir;
+        if (!Directory.Exists(dir))
+        {
+            if (requireRegistration)
+                throw new IOException($"数据目录不存在：{dir}。请重新运行 CleanSweep.Service --install。");
+        }
+        else
+        {
+            if (PathGuard.IsReparsePoint(dir)) throw new IOException($"目录是重解析点，拒绝使用：{dir}");
+            ProtectedDirectory.VerifyOwner(dir);
+            ProtectedDirectory.EnsureTrusted(dir);
+        }
+        var trusted = ElevationConfig.ParseSids(loadRegisteredSids());
+        if (trusted.Length == 0 && requireRegistration)
+            throw new IOException($"数据目录 {dir} 里没有登记的交互用户（elevation.json 缺失、损坏或没有有效的账户 SID{(ElevationConfig.LastLoadError is { } reason ? "；" + reason : "")}）。请重新运行 CleanSweep.Service --install。");
+        ProtectedDirectory.EnsureTrusted(dir, trustedSids: trusted);
+        Directory.CreateDirectory(LogDir);
+        return trusted;
     }
 }

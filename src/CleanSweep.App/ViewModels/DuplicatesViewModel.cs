@@ -159,12 +159,13 @@ public sealed partial class DuplicatesViewModel : ObservableObject
         Summary = "";
         SelectedText = "";
         Status = "正在查找…";
-        SaveSettings();
 
         var progress = new Progress<ScanProgress>(p => Status = $"正在查找… {p.CurrentPath}");
 
         try
         {
+            // 保存设置也会失败（文件被占用、磁盘满）：必须放在 try 里，否则 finally 不会执行，页面永远停在"正在查找"
+            SaveSettings();
             var groups = await _s.DuplicateFinder.FindAsync(Roots.ToList(), (long)MinSizeMb * 1024 * 1024, progress, ct);
             foreach (var g in groups)
             {
@@ -286,10 +287,16 @@ public sealed partial class DuplicatesViewModel : ObservableObject
                 if (p.Group.Files.Count < 2) Groups.Remove(p.Group);
             }
 
-            Status = $"已移入隔离区 {report.FilesQuarantined} 个文件（{Format.Bytes(report.QuarantinedBytes)}，到期后释放）" +
+            Status = (report.Aborted ? (report.AbortedAtCommit ? $"清理已完成，但{report.AbortReason}。" : $"清理中断：{report.AbortReason}。") : "") +
+                     (report.RecordsUnsaved && !report.AbortedAtCommit ? "保存清理记录也失败了，隔离区列表要到下次启动才完整。" : "") +
+                     $"已移入隔离区 {report.FilesQuarantined} 个文件（{Format.Bytes(report.QuarantinedBytes)}，到期后释放）" +
                      (report.Failures.Count > 0 ? $"，{report.Failures.Count} 个失败，仍保留在列表中" : "") +
                      (report.Skipped > 0 ? $"，{report.Skipped} 个因扫描后变化而跳过，仍保留在列表中" : "") + "。";
             UpdateSelected();
+        }
+        catch (Exception ex)
+        {
+            Status = $"移入隔离区未完成：{ex.Message}。已处理的文件可能仍在列表里，请重新查找后再操作。";
         }
         finally
         {

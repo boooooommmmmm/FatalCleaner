@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Windows;
 using System.Windows.Threading;
 using CleanSweep.App.Services;
@@ -38,21 +40,31 @@ public partial class App : Application
         // 自更新阶段三：本进程是暂存区里的新版本，等旧进程退出后替换安装目录（失败全部还原），然后启动安装目录里的新版本
         if (e.Args.Length >= 4 && e.Args[0] == "--apply-update-run")
         {
+            var warnings = new List<string>();
             var error = int.TryParse(e.Args[2], out var guiPid) && int.TryParse(e.Args[3], out var stagerPid)
                 ? CleanSweep.Core.Integrity.AppUpdater.ApplyFromStagedExe(e.Args[1], guiPid, stagerPid,
-                    executableName: e.Args.Length >= 5 ? e.Args[4] : CleanSweep.Core.Integrity.AppUpdater.ExeName)
+                    executableName: e.Args.Length >= 5 ? e.Args[4] : CleanSweep.Core.Integrity.AppUpdater.ExeName, warnings: warnings)
                 : "参数无效";
             if (error is not null) MessageBox.Show("更新未完成：" + error, "FatalCleaner 更新", MessageBoxButton.OK, MessageBoxImage.Error);
+            else if (warnings.Count > 0) MessageBox.Show("更新已完成，但：" + string.Join("；", warnings), "FatalCleaner 更新", MessageBoxButton.OK, MessageBoxImage.Warning);
             Shutdown(error is null ? 0 : 1);
             return;
         }
 
         // 单实例：两个实例同时清理会争抢 SQLite 与隔离区。数据目录是全机共享的（ProgramData），互斥体也必须是全机范围。
         // "以管理员身份重新启动"时旧实例正在退出，新实例等它释放互斥体（最多 5 秒）；旧实例异常退出留下的废弃互斥体同样视为拿到。
-        _singleInstance = new Mutex(initiallyOwned: false, @"Global\CleanSweep.SingleInstance");
         bool acquired;
-        try { acquired = _singleInstance.WaitOne(TimeSpan.FromSeconds(e.Args.Contains("--relaunched") ? 5 : 0)); }
-        catch (AbandonedMutexException) { acquired = true; }
+        try
+        {
+            _singleInstance = CreateSingleInstanceMutex();
+            try { acquired = _singleInstance.WaitOne(TimeSpan.FromSeconds(e.Args.Contains("--relaunched") ? 5 : 0)); }
+            catch (AbandonedMutexException) { acquired = true; }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // 另一个用户的实例持有互斥体且不允许本用户打开：按"已在运行"处理
+            acquired = false;
+        }
         if (!acquired)
         {
             MessageBox.Show("FatalCleaner 已在运行。", "FatalCleaner", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -80,6 +92,25 @@ public partial class App : Application
         // 启动后的维护任务：识别半完成批次、淘汰过期隔离项。在后台线程执行，大隔离区不会卡住界面
         _ = Task.Run(RunStartupMaintenance);
         _ = ((ShellViewModel)window.DataContext).CheckUpdatesInBackgroundAsync();
+    }
+
+    /// <summary>
+    /// 全机单实例互斥体。默认安全描述符只允许创建者、SYSTEM 与 Administrators 打开，另一个标准用户启动时会在构造函数上抛
+    /// UnauthorizedAccessException；这里显式给 Users 组"同步"权限，让其他用户也能打开并得到"已在运行"的提示。
+    /// </summary>
+    private static Mutex CreateSingleInstanceMutex()
+    {
+        var security = new MutexSecurity();
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), MutexRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), MutexRights.FullControl, AccessControlType.Allow));
+        var me = WindowsIdentity.GetCurrent().User;
+        if (me is not null) security.AddAccessRule(new MutexAccessRule(me, MutexRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), MutexRights.Synchronize, AccessControlType.Allow));
+        // 先建互斥体再设权限：带 MutexSecurity 的构造函数在目标框架里不可用，已有别人建的同名互斥体时这里会抛拒绝访问
+        var mutex = new Mutex(initiallyOwned: false, @"Global\CleanSweep.SingleInstance");
+        try { mutex.SetAccessControl(security); }
+        catch (UnauthorizedAccessException) { /* 已有实例持有它：按"已在运行"处理 */ }
+        return mutex;
     }
 
     private static Version CurrentVersion =>

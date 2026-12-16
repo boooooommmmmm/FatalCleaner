@@ -98,7 +98,7 @@ internal static class HandleMove
     /// 直接调用 NtSetInformationFile(FileRenameInformation)：kernel32 的 SetFileInformationByHandle 对带 RootDirectory 的
     /// 相对目标名返回 ERROR_INVALID_PARAMETER，只有原生调用接受"目标目录句柄 + 相对名"。
     /// </summary>
-    private static void Rename(SafeFileHandle hSource, SafeFileHandle hRootDir, string name)
+    internal static void Rename(SafeFileHandle hSource, SafeFileHandle hRootDir, string name, bool replace = false)
     {
         var nameBytes = Encoding.Unicode.GetBytes(name);
         var size = 20 + nameBytes.Length + 2;
@@ -106,7 +106,7 @@ internal static class HandleMove
         try
         {
             for (var i = 0; i < size; i++) Marshal.WriteByte(buf, i, 0);
-            Marshal.WriteByte(buf, 0, 0);                                      // ReplaceIfExists = FALSE
+            Marshal.WriteByte(buf, 0, replace ? (byte)1 : (byte)0);      // ReplaceIfExists
             Marshal.WriteIntPtr(buf, 8, hRootDir.DangerousGetHandle());        // RootDirectory
             Marshal.WriteInt32(buf, 16, nameBytes.Length);                     // FileNameLength（字节）
             Marshal.Copy(nameBytes, 0, buf + 20, nameBytes.Length);

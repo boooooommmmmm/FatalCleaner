@@ -387,7 +387,8 @@ public sealed class AppUpdater
     /// <summary>
     /// 在新程序进程中执行：等旧界面与阶段二进程退出，替换安装目录，启动安装目录里的新版本。返回 null 表示成功。
     /// </summary>
-    public static string? ApplyFromStagedExe(string installDir, int guiPid, int stagerPid, Action<string>? log = null, string executableName = ExeName)
+    /// <param name="warnings">替换成功但有遗留问题（提权服务未能重新启动、备份目录暂时删不掉）时，把给用户看的提示加进来。</param>
+    public static string? ApplyFromStagedExe(string installDir, int guiPid, int stagerPid, Action<string>? log = null, string executableName = ExeName, List<string>? warnings = null)
     {
         if (!IsSupportedExeName(executableName)) return "更新目标程序名无效";
         var source = PathGuard.Normalize(AppContext.BaseDirectory);
@@ -405,7 +406,7 @@ public sealed class AppUpdater
             catch (ArgumentException) { /* 已退出 */ }
         }
         var service = executableName.Equals(ExeName, StringComparison.OrdinalIgnoreCase) ? new ElevationServiceControl() : null;
-        var error = ApplyStaged(source, installDir, service, log, executableName);
+        var error = ApplyStaged(source, installDir, service, log, executableName, warnings);
         if (error is not null) return error;
         try
         {
@@ -422,7 +423,7 @@ public sealed class AppUpdater
     /// 把 sourceRoot（新版本，位于安装目录的暂存区或任何位置）应用到 installDir。事务式：先把旧版本拥有的文件改名到 .update-backup，
     /// 再复制新文件；任一步失败全部还原。不跟随重解析点；不在安装清单里、也不与新文件重名的文件一律不动。
     /// </summary>
-    public static string? ApplyStaged(string sourceRoot, string installDir, IUpdateServiceControl? service, Action<string>? log = null, string executableName = ExeName)
+    public static string? ApplyStaged(string sourceRoot, string installDir, IUpdateServiceControl? service, Action<string>? log = null, string executableName = ExeName, List<string>? warnings = null)
     {
         if (!IsSupportedExeName(executableName)) return "更新目标程序名无效";
         var portable = executableName.Equals(PortableExeName, StringComparison.OrdinalIgnoreCase);
@@ -509,11 +510,19 @@ public sealed class AppUpdater
         }
 
         var leftover = DeleteTree(backupDir);
-        if (leftover is not null) log?.Invoke("备份目录暂时无法删除（旧进程仍在退出），下次启动时清理：" + leftover);
+        if (leftover is not null)
+        {
+            log?.Invoke("备份目录暂时无法删除（旧进程仍在退出），下次启动时清理：" + leftover);
+            warnings?.Add("备份目录暂时无法删除，下次启动时清理");
+        }
         if (wasRunning)
         {
             try { service!.Start(TimeSpan.FromSeconds(30)); log?.Invoke("已重新启动提权服务"); }
-            catch (Exception ex) { log?.Invoke("重新启动提权服务失败：" + ex.Message); }
+            catch (Exception ex)
+            {
+                log?.Invoke("重新启动提权服务失败：" + ex.Message);
+                warnings?.Add("提权服务未能重新启动：" + ex.Message);
+            }
         }
         return null;
     }
@@ -556,7 +565,7 @@ public sealed class AppUpdater
     public static void EnsureDirectoryNoReparse(string root, string dir)
     {
         var rel = Path.GetRelativePath(root, dir);
-        if (rel == "." || rel.StartsWith("..") || Path.IsPathRooted(rel)) { if (rel != ".") throw new IOException($"目录不在安装目录内：{dir}"); return; }
+        if (rel == "." || rel.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(rel)) { if (rel != ".") throw new IOException($"目录不在安装目录内：{dir}"); return; }
         var current = root;
         foreach (var seg in rel.Split('\\', StringSplitOptions.RemoveEmptyEntries))
         {

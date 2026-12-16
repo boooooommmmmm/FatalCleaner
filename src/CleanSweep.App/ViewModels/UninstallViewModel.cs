@@ -304,6 +304,9 @@ public sealed partial class UninstallViewModel : ObservableObject
     [RelayCommand]
     private void ClearSnapshots()
     {
+        if (_s.InstallMonitor.LoadLatest() is not null
+            && MessageBox.Show("删除全部安装快照？删除后无法再与这些快照比对。", "安装监控", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+            return;
         _s.InstallMonitor.DeleteAll();
         MonitorResult = null;
         UpdateMonitorStatus();

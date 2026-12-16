@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Security.Principal;
 using System.ServiceProcess;
-using System.Text.Json;
 using CleanSweep.Core.Cleaning;
 using CleanSweep.Core.Elevation;
 using CleanSweep.Core.Environment;
@@ -11,32 +10,6 @@ using CleanSweep.Core.Settings;
 using CleanSweep.Core.Storage;
 
 namespace CleanSweep.Service;
-
-/// <summary>写在数据目录里的服务配置：允许连接的用户 SID 与客户端可执行文件路径，安装时由安装者写入。</summary>
-public sealed class ElevationConfig
-{
-    public List<string> AllowedSids { get; set; } = new();
-    public List<string> AllowedClientExePaths { get; set; } = new();
-    public bool RequireSignedClient { get; set; } = true;
-
-    public static string Path => System.IO.Path.Combine(AppPaths.DataDir, "elevation.json");
-
-    public static ElevationConfig Load()
-    {
-        try
-        {
-            if (File.Exists(Path)) return JsonSerializer.Deserialize<ElevationConfig>(File.ReadAllText(Path)) ?? new ElevationConfig();
-        }
-        catch { }
-        return new ElevationConfig();
-    }
-
-    public void Save()
-    {
-        AppPaths.EnsureCreated();
-        File.WriteAllText(Path, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-    }
-}
 
 /// <summary>
 /// 提权服务宿主（设计文档 7.4）。以 LocalSystem 运行，只做一件事：在受 ACL 保护的命名管道上接收枚举型指令并交给 Core 执行。
@@ -81,13 +54,47 @@ public static class Program
         }
         var exe = System.Environment.ProcessPath!;
         var client = Path.Combine(Path.GetDirectoryName(exe)!, "CleanSweep.exe");
+        try
+        {
+            // 数据目录先按严格规则核对 / 创建；通过后里面的旧配置才可信
+            AppPaths.EnsureCreatedForService(() => Array.Empty<string>(), requireRegistration: false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("数据目录不可用：" + ex.Message);
+            return 4;
+        }
         var config = ElevationConfig.Load();
         var sid = WindowsIdentity.GetCurrent().User?.Value;
         if (sid is not null && !config.AllowedSids.Contains(sid)) config.AllowedSids.Add(sid);
         if (!config.AllowedClientExePaths.Contains(client, StringComparer.OrdinalIgnoreCase)) config.AllowedClientExePaths.Add(client);
         // 未签名的开发构建：签名要求关闭，发布构建（EV 签名）安装器应把它改回 true
         config.RequireSignedClient = Core.Startup.FileSignature.Inspect(client).State is Core.Startup.SignatureState.Signed or Core.Startup.SignatureState.SignedMicrosoft;
-        config.Save();
+        try
+        {
+            config.Save();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("写入服务配置失败：" + ex.Message);
+            return 4;
+        }
+        try
+        {
+            // 登记的交互用户写进 ACL：服务启动时不会把安装用户从数据目录里修掉
+            AppPaths.EnsureCreatedForService(() => config.AllowedSids, requireRegistration: false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("数据目录不可用：" + ex.Message);
+            return 4;
+        }
+        // 服务以 SYSTEM 运行时只认 SYSTEM / Administrators 作为数据目录所有者：这里把所有者规范成 Administrators
+        if (!ProtectedDirectory.TrySetTrustedOwner(AppPaths.DataDir))
+        {
+            Console.Error.WriteLine($"无法把数据目录 {AppPaths.DataDir} 的所有者设为 Administrators，提权服务无法启动。");
+            return 4;
+        }
 
         // 延迟自动启动：装完就能用，重启后也在；普通权限的界面自己启动不了服务
         var rc = Sc($"create {ServiceName} binPath= \"{exe}\" start= delayed-auto obj= LocalSystem DisplayName= \"FatalCleaner 提权服务\"");
@@ -138,13 +145,34 @@ public sealed class ElevationHost : IDisposable
 
     public static ElevationHost Create(Action<string>? console = null)
     {
-        AppPaths.EnsureCreated();
+        // 数据目录先按严格规则核对所有者与 ACL，通过后目录里的服务配置才可信；登记的交互用户随后作为可信主体参与 ACL 核对。
+        // 由 SCM 启动时必须已有登记用户；--console 调试没有配置也照常跑，非提权时沿用普通权限的数据目录
+        IReadOnlyList<SecurityIdentifier> trustedSids;
+        if (AppPaths.Elevated)
+            trustedSids = AppPaths.EnsureCreatedForService(() => ElevationConfig.Load().AllowedSids, requireRegistration: console is null);
+        else
+        {
+            AppPaths.EnsureCreated();
+            trustedSids = Array.Empty<SecurityIdentifier>();
+        }
         var db = new CleanSweepDb(AppPaths.DbPath);
         var log = new OperationLog(db);
+        // 已存在的隔离区根按登记用户补齐 ACL：旧版服务建的根只有 SYSTEM 与 Administrators，普通权限界面用不了。
+        // 没有登记用户时（--console 调试）不动它，免得把调试用户从根目录里修掉
+        if (trustedSids.Count > 0)
+        {
+            foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady))
+            {
+                var root = Path.Combine(drive.RootDirectory.FullName, AppPaths.QuarantineFolderName);
+                if (!Directory.Exists(root)) continue;
+                try { ProtectedDirectory.EnsureTrusted(root, hidden: true, trustedSids: trustedSids); }
+                catch (Exception ex) { try { log.Write(null, "elevation", "quarantine-root", root, 0, false, ex.Message); } catch { } }
+            }
+        }
         var env = new CurrentUserEnvironmentResolver();
         var guard = new PathGuard(env);
         var whitelist = new Whitelist(AppPaths.WhitelistPath);
-        var quarantine = new Quarantine(db, null, null, guard);
+        var quarantine = new Quarantine(db, null, null, guard, trustedSids);
         // 与界面相同的规则来源：每次请求都重新定位（内置或在线更新目录）、重新校验签名、按连接方护栏加载；校验失败一条规则都不加载
         RuleLoadResult LoadRules(PathGuard g)
         {
@@ -153,6 +181,14 @@ public sealed class ElevationHost : IDisposable
             return new RuleLoader(g).LoadContents(location.Contents);
         }
         var config = ElevationConfig.Load();
+        var registered = config.RegisteredSids();
+        var requireSignedClient = config.RequireSignedClient;
+        // --console 前台调试且没有配置：放行本用户、不要求签名（仅调试模式；正式服务只放行登记用户与管理员，并按配置要求签名）
+        if (console is not null && registered.Length == 0)
+        {
+            registered = new[] { WindowsIdentity.GetCurrent().User! };
+            requireSignedClient = false;
+        }
 
         // 白名单每次请求重新读（界面新加的排除项立即生效）；预动作用真实执行器（规则要求先停服务的照停，恢复失败记日志）
         var preActions = new ServicePreActionRunner
@@ -162,9 +198,9 @@ public sealed class ElevationHost : IDisposable
         var ops = new ElevatedOperations(quarantine, log, LoadRules, () => new Whitelist(AppPaths.WhitelistPath), preActions: preActions);
         var server = new ElevationServer(ops, new ElevationServerOptions
         {
-            AllowedClientSids = new HashSet<string>(config.AllowedSids),
+            AllowedClientSids = new HashSet<string>(registered.Select(s => s.Value)),
             AllowedClientExePaths = new HashSet<string>(config.AllowedClientExePaths, StringComparer.OrdinalIgnoreCase),
-            RequireSignedClient = config.RequireSignedClient,
+            RequireSignedClient = requireSignedClient,
             Log = (msg, ok) =>
             {
                 console?.Invoke((ok ? "[ok] " : "[!!] ") + msg);

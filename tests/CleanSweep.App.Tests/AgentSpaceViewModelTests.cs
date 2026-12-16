@@ -224,6 +224,98 @@ public sealed class AgentSpaceViewModelTests
     }
 
     [Fact]
+    public async Task Aborted_clean_is_reported_as_interrupted_and_rescans()
+    {
+        int scans = 0;
+        var report = new CleanReport { QuarantinedBytes = 2048, FilesQuarantined = 3, Aborted = true, AbortReason = "database is locked" };
+        var vm = new AgentSpaceViewModel(
+            (_, _) =>
+            {
+                scans++;
+                return Task.FromResult<IReadOnlyList<AgentSpaceTool>>([Tool("codex", "Codex", Part("运行时缓存", AgentCleanMode.WholeDirectory, 2048, 2048, 3))]);
+            },
+            (_, _) => Task.FromResult<IReadOnlyList<ScanItem>>([CacheItem()]),
+            (_, _, _) => Task.FromResult(report));
+        await vm.RefreshCommand.ExecuteAsync(null);
+        vm.Tools[0].Parts[0].IsSelected = true;
+
+        await vm.CleanSelectedCommand.ExecuteAsync(null);
+
+        Assert.Equal(2, scans);
+        Assert.Contains("清理中断", vm.Status);
+        Assert.Contains("database is locked", vm.Status);
+        Assert.Contains("已重新统计", vm.Status);
+        Assert.Contains("清理中断", vm.LastResult);
+    }
+
+    [Fact]
+    public async Task Failed_rescan_after_cleaning_is_not_reported_as_rescanned()
+    {
+        int scans = 0;
+        var vm = new AgentSpaceViewModel(
+            (_, _) =>
+            {
+                if (++scans > 1) throw new IOException("scan failed");
+                return Task.FromResult<IReadOnlyList<AgentSpaceTool>>([Tool("codex", "Codex", Part("运行时缓存", AgentCleanMode.WholeDirectory, 2048, 2048, 3))]);
+            },
+            (_, _) => Task.FromResult<IReadOnlyList<ScanItem>>([CacheItem()]),
+            (_, _, _) => Task.FromResult(new CleanReport { QuarantinedBytes = 2048, FilesQuarantined = 3 }));
+        await vm.RefreshCommand.ExecuteAsync(null);
+        vm.Tools[0].Parts[0].IsSelected = true;
+
+        await vm.CleanSelectedCommand.ExecuteAsync(null);
+
+        Assert.Equal(2, scans);
+        Assert.Contains("清理完成", vm.Status);
+        Assert.Contains("重新统计失败", vm.Status);
+        Assert.DoesNotContain("已重新统计", vm.Status);
+    }
+
+    [Fact]
+    public async Task Protected_parts_are_shown_but_cannot_be_cleaned()
+    {
+        int builds = 0;
+        var protectedPart = new AgentSpacePart("Playwright 浏览器", @"C:\x\ms-playwright", 4096, 3, DateTime.UtcNow, "Windows 默认位置",
+            AgentCleanMode.None, Protected: true);
+        var vm = new AgentSpaceViewModel(
+            (_, _) => Task.FromResult<IReadOnlyList<AgentSpaceTool>>([Tool("browser-automation", "浏览器自动化缓存", protectedPart)]),
+            (_, _) => { builds++; return Task.FromResult<IReadOnlyList<ScanItem>>([CacheItem()]); });
+        await vm.RefreshCommand.ExecuteAsync(null);
+        var row = vm.Tools[0].Parts[0];
+
+        Assert.True(row.IsProtected);
+        Assert.False(row.CanClean);
+        Assert.False(row.CanSelect);
+        Assert.Contains("受保护", row.CleanableText);
+
+        await vm.CleanRowCommand.ExecuteAsync(row);
+
+        Assert.Equal(0, builds);
+    }
+
+    [Fact]
+    public void Real_page_disables_the_clean_button_for_protected_parts()
+    {
+        WpfTestHost.Run(() =>
+        {
+            var protectedPart = new AgentSpacePart("Playwright 浏览器", @"C:\x\ms-playwright", 4096, 3, DateTime.UtcNow, "Windows 默认位置",
+                AgentCleanMode.None, Protected: true);
+            var vm = new AgentSpaceViewModel((_, _) => Task.FromResult<IReadOnlyList<AgentSpaceTool>>(
+                [Tool("browser-automation", "浏览器自动化缓存", protectedPart, Part("Puppeteer 浏览器", AgentCleanMode.WholeDirectory, 1024, 1024, 3))]));
+            vm.RefreshCommand.Execute(null);
+            var page = new AgentSpacePage { DataContext = vm };
+            page.Measure(new Size(1200, 900));
+            page.Arrange(new Rect(0, 0, 1200, 900));
+            page.UpdateLayout();
+            WpfTestHost.Drain();
+
+            var cleanButtons = Descendants(page).OfType<Button>().Where(b => Equals(b.Content, "清理")).ToList();
+            Assert.Equal(2, cleanButtons.Count);
+            Assert.Equal(new[] { false, true }, cleanButtons.Select(b => b.IsEnabled));
+        });
+    }
+
+    [Fact]
     public async Task Result_text_separates_skipped_from_absent_files()
     {
         var report = new CleanReport { QuarantinedBytes = 1024, FilesQuarantined = 1, Skipped = 2, AlreadyAbsent = 3 };

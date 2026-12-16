@@ -19,12 +19,18 @@ public sealed class DevCacheScanner : IScanner
     private readonly AppFingerprintDb _fingerprints;
     private readonly IReadOnlyList<string> _projectRoots;
     private readonly int _staleDays;
+    private readonly int _latestWriteBudget;
 
     public DevCacheScanner(AppFingerprintDb fingerprints, IReadOnlyList<string> projectRoots, int staleNodeModulesDays = 30)
+        : this(fingerprints, projectRoots, staleNodeModulesDays, DefaultLatestWriteBudget) { }
+
+    /// <summary>测试用：指定项目活跃度检查最多看多少个条目（超出就不判闲置）。</summary>
+    internal DevCacheScanner(AppFingerprintDb fingerprints, IReadOnlyList<string> projectRoots, int staleNodeModulesDays, int latestWriteBudget)
     {
         _fingerprints = fingerprints;
         _projectRoots = projectRoots;
         _staleDays = staleNodeModulesDays;
+        _latestWriteBudget = latestWriteBudget;
     }
 
     public string Id => ModuleId;
@@ -126,7 +132,8 @@ public sealed class DevCacheScanner : IScanner
                 if (count == 0) continue;
                 // 以项目目录（node_modules 的父目录）的活跃度为准：最近改过项目就不算闲置
                 var project = Path.GetDirectoryName(nm)!;
-                var projectLast = LatestWrite(project, last ?? DateTime.MinValue);
+                // 没看全项目目录（超出预算、中途读不到）就不判闲置：不能凭看了一半的结果说项目长期没动
+                if (LatestWrite(project, last ?? DateTime.MinValue, _latestWriteBudget, ct) is not { } projectLast) continue;
                 var age = DateTime.UtcNow - projectLast;
                 if (age.TotalDays < _staleDays) continue;
                 items.Add(new ScanItem
@@ -152,22 +159,45 @@ public sealed class DevCacheScanner : IScanner
         return items;
     }
 
-    private static DateTime LatestWrite(string projectDir, DateTime seed)
+    private static readonly HashSet<string> InactiveDirectories = new(StringComparer.OrdinalIgnoreCase) { "node_modules", "bin", "obj" };
+    private const int LatestWriteMaxDepth = 32;
+    internal const int DefaultLatestWriteBudget = 500_000;
+
+    /// <summary>
+    /// 项目目录（含源码子目录）里最近一次修改时间；没能看全（超出条目预算、中途读不到）时返回 null。
+    /// 改一个嵌套的源码文件不会改变任何目录自身的修改时间，只看项目根和几个一级目录会把昨天还在改的项目判成"闲置"，所以要往下走。
+    /// 依赖目录、构建输出和点目录不算源码活跃度。广度优先：预算用完就放弃判断，而不是用看了一半的结果下结论。
+    /// </summary>
+    private static DateTime? LatestWrite(string projectDir, DateTime seed, int budget, CancellationToken ct)
     {
         var latest = seed;
         try
         {
-            latest = Max(latest, Directory.GetLastWriteTimeUtc(projectDir));
-            foreach (var f in new DirectoryInfo(projectDir).EnumerateFiles("*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }))
-                latest = Max(latest, f.LastWriteTimeUtc);
-            foreach (var name in new[] { "src", "lib", "app", "pages", "components" })
+            var pending = new Queue<(string Dir, int Depth)>();
+            pending.Enqueue((projectDir, 0));
+            while (pending.Count > 0)
             {
-                var sub = Path.Combine(projectDir, name);
-                if (Directory.Exists(sub) && !PathGuard.IsReparsePoint(sub)) latest = Max(latest, Directory.GetLastWriteTimeUtc(sub));
+                ct.ThrowIfCancellationRequested();
+                var (dir, depth) = pending.Dequeue();
+                latest = Max(latest, Directory.GetLastWriteTimeUtc(dir));
+                foreach (var e in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint }))
+                {
+                    if (--budget <= 0) return null;
+                    if (e is DirectoryInfo sub)
+                    {
+                        if (depth + 1 > LatestWriteMaxDepth || sub.Name.StartsWith('.') || InactiveDirectories.Contains(sub.Name)) continue;
+                        pending.Enqueue((sub.FullName, depth + 1));
+                    }
+                    else
+                    {
+                        latest = Max(latest, e.LastWriteTimeUtc);
+                    }
+                }
             }
+            return latest;
         }
-        catch { }
-        return latest;
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
     }
 
     private static DateTime Max(DateTime a, DateTime b) => a >= b ? a : b;

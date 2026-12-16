@@ -155,9 +155,14 @@ public sealed partial class DiskViewModel : ObservableObject
                 "需要管理员身份", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (choice == MessageBoxResult.Yes)
             {
-                var err = ElevationContext.RelaunchElevated();
-                if (err is null) { Application.Current.Shutdown(0); return; }
-                if (err != "已取消提权") MessageBox.Show($"无法以管理员身份重新启动：{err}", "FatalCleaner", MessageBoxButton.OK, MessageBoxImage.Error);
+                // 走外壳的"以管理员身份重新启动"命令：它会先确认没有别的页面正在执行任务
+                if (Application.Current.MainWindow?.DataContext is ShellViewModel shell) shell.RelaunchElevatedCommand.Execute(null);
+                else
+                {
+                    var err = ElevationContext.RelaunchElevated();
+                    if (err is null) { Application.Current.Shutdown(0); return; }
+                    if (err != "已取消提权") MessageBox.Show($"无法以管理员身份重新启动：{err}", "FatalCleaner", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
             }
             return;
         }

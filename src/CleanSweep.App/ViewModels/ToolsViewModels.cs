@@ -93,6 +93,22 @@ public sealed partial class DriverViewModel : ObservableObject
         Status = "正在读取驱动包（pnputil）…";
         try
         {
+            var error = await LoadAsync();
+            Status = error is not null ? "读取失败：" + error
+                : _all.Count == 0 ? "没有读到驱动包。pnputil 需要管理员权限才能列出完整信息。"
+                : "删除只针对旧版本且无设备使用的包，使用 pnputil /delete-driver（不带 /force）。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    /// <summary>读取驱动包与更新列表；成功返回 null，失败返回原因（不改状态栏，由调用方决定怎么写）。</summary>
+    private async Task<string?> LoadAsync()
+    {
+        try
+        {
             _all = await DriverStore.ListAsync();
             Fill();
             var old = _all.Count(r => !r.IsNewestInFamily);
@@ -103,15 +119,11 @@ public sealed partial class DriverViewModel : ObservableObject
             Updates.Clear();
             foreach (var u in await Task.Run(DriverStore.GetInstalledUpdates)) Updates.Add(new UpdateRow { Update = u });
             HasLoaded = true;
-            Status = _all.Count == 0 ? "没有读到驱动包。pnputil 需要管理员权限才能列出完整信息。" : "删除只针对旧版本且无设备使用的包，使用 pnputil /delete-driver（不带 /force）。";
+            return null;
         }
         catch (Exception ex)
         {
-            Status = "读取失败：" + ex.Message;
-        }
-        finally
-        {
-            IsBusy = false;
+            return ex.Message;
         }
     }
 
@@ -124,9 +136,26 @@ public sealed partial class DriverViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            var (ok, msg) = await _s.Drivers.DeleteOldPackageAsync(row.Row);
-            Status = msg;
-            if (ok) await RefreshAsync();
+            bool done;
+            string msg = "";
+            try
+            {
+                var (ok, message) = await _s.Drivers.DeleteOldPackageAsync(row.Row);
+                msg = message;
+                Status = msg;
+                done = ok;
+            }
+            catch (Exception ex)
+            {
+                Status = "删除失败：" + ex.Message;
+                done = false;
+            }
+            // 删除已经生效：刷新列表失败不能把它报成"删除失败"，也不能把成功消息盖掉
+            if (done)
+            {
+                var error = await LoadAsync();
+                Status = error is null ? msg + " 列表已刷新。" : msg + $"（刷新列表失败：{error}）";
+            }
         }
         finally
         {
@@ -147,6 +176,10 @@ public sealed partial class DriverViewModel : ObservableObject
             var progress = new Progress<string>(l => Output += l + "\n");
             var (ok, msg) = await _s.Drivers.ExportAllAsync(dlg.FolderName, _s.Guard, CancellationToken.None, progress);
             Status = msg;
+        }
+        catch (Exception ex)
+        {
+            Status = "导出失败：" + ex.Message;
         }
         finally
         {
@@ -181,6 +214,10 @@ public sealed partial class DriverViewModel : ObservableObject
         {
             var (_, msg) = await _s.Drivers.UninstallUpdateAsync(row.Id);
             Status = msg;
+        }
+        catch (Exception ex)
+        {
+            Status = "卸载更新失败：" + ex.Message;
         }
         finally
         {

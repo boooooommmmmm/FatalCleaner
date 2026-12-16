@@ -94,6 +94,23 @@ public sealed class UpdateCacheViewModelTests
     }
 
     [Fact]
+    public async Task Aborted_cleanup_names_the_reason_and_keeps_unprocessed_rows()
+    {
+        var updates = Coordinator();
+        var report = new CleanReport { FilesQuarantined = 1, QuarantinedBytes = 10, Aborted = true, AbortReason = "database is locked" };
+        var vm = new UpdateCacheViewModel(updates, _ => Task.FromResult(new UpdateCachePreview([Item("first"), Item("second")], "预览完成")),
+            (_, _) => Task.FromResult(report), (_, _) => Task.FromResult(true));
+        await vm.PreviewCommand.ExecuteAsync(null);
+        vm.Rows[0].IsSelected = true;
+
+        await vm.CleanCommand.ExecuteAsync(null);
+
+        Assert.Equal(2, vm.Rows.Count);
+        Assert.Contains("清理中断", vm.Status);
+        Assert.Contains("database is locked", vm.Status);
+    }
+
+    [Fact]
     public void Settings_cache_expander_binds_selection_and_actions_at_narrow_width() => WpfTestHost.Run(() =>
     {
         var vm = new UpdateCacheViewModel(Coordinator(), _ => Task.FromResult(new UpdateCachePreview([Item("FatalCleaner-win-x64-0.23.0.zip.release.json")], "可清理缓存")),

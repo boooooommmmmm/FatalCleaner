@@ -34,11 +34,18 @@ public sealed partial class AgentSpacePartRow : ObservableObject
     /// <summary>这一项属于可清理范围（缓存、日志、会话记录）。</summary>
     public bool IsCleanable => Part.CleanMode != AgentCleanMode.None;
 
+    /// <summary>这一项位于受保护的开发依赖或运行环境目录：PathGuard 拒绝移入隔离区，只展示占用。</summary>
+    public bool IsProtected => Part.Protected;
+
+    /// <summary>行内"清理"是否可用。</summary>
+    public bool CanClean => !Part.Protected;
+
     /// <summary>现在能否勾选：会话记录要先在清理设置里选保留天数。</summary>
-    public bool CanSelect => IsCleanable && Part.CleanableBytes is not null;
+    public bool CanSelect => !Part.Protected && IsCleanable && Part.CleanableBytes is not null;
 
     public string CleanableText => Part.CleanMode switch
     {
+        _ when Part.Protected => "受保护：开发依赖或运行环境，不提供清理（清理可能导致构建或程序失效）",
         AgentCleanMode.WholeDirectory => "可清理：整目录移入隔离区",
         AgentCleanMode.SessionLogs when Part.CleanableBytes is { } bytes => $"可清理 {Format.Bytes(bytes)}（{Part.CleanableFiles ?? 0:N0} 个过期会话文件）",
         AgentCleanMode.SessionLogs => "未设保留天数：单独清理会清空整个目录；选择保留天数后可勾选批量清理",
@@ -135,7 +142,7 @@ public sealed partial class AgentSpaceViewModel : ObservableObject
     private bool _hasScanned;
 
     public AgentSpaceViewModel(AppServices s) : this(
-        (progress, ct) => Task.Run(() => AgentSpaceScanner.Scan(s.Env, progress, ct, s.Settings.AgentSessionRetentionDays), ct),
+        (progress, ct) => Task.Run(() => AgentSpaceScanner.Scan(s.Env, progress, ct, s.Settings.AgentSessionRetentionDays, s.Guard), ct),
         (selection, ct) => Task.Run(() => AgentSpaceScanner.BuildCleanItems(s.Guard, selection, s.Settings.AgentSessionRetentionDays, ct), ct),
         (items, progress, ct) => s.Engine.CleanAsync(items, progress, ct),
         msg => MessageBox.Show(msg, "AI agent / harness 清理", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK,
@@ -171,9 +178,9 @@ public sealed partial class AgentSpaceViewModel : ObservableObject
     }
 
     [RelayCommand(IncludeCancelCommand = true, CanExecute = nameof(NotBusy))]
-    private async Task RefreshAsync(CancellationToken ct) => await ScanCoreAsync(ct);
+    private async Task RefreshAsync(CancellationToken ct) { await ScanCoreAsync(ct); }
 
-    private async Task ScanCoreAsync(CancellationToken ct)
+    private async Task<bool> ScanCoreAsync(CancellationToken ct)
     {
         IsBusy = true;
         Status = "正在统计…";
@@ -189,14 +196,17 @@ public sealed partial class AgentSpaceViewModel : ObservableObject
                 ? "没有发现 AI agent / harness 相关目录。"
                 : $"{Tools.Count} 个工具，共 {Format.Bytes(Tools.Sum(t => t.Parts.Sum(p => p.Part.SizeBytes)))}。";
             Status = "统计完成。可清理的项目默认不勾选；清理内容会先移入隔离区。";
+            return true;
         }
         catch (OperationCanceledException)
         {
             Status = "统计已取消。";
+            return false;
         }
         catch (Exception ex)
         {
             Status = $"统计失败：{ex.Message}";
+            return false;
         }
         finally
         {
@@ -242,7 +252,7 @@ public sealed partial class AgentSpaceViewModel : ObservableObject
     [RelayCommand]
     private async Task CleanRowAsync(AgentSpacePartRow? row)
     {
-        if (row is null) return;
+        if (row is null || row.Part.Protected) return;
         await CleanPartsAsync([row]);
     }
 
@@ -279,8 +289,15 @@ public sealed partial class AgentSpaceViewModel : ObservableObject
             });
             var report = await _clean(items, progress, CancellationToken.None);
             LastResult = Describe(report);
-            await ScanCoreAsync(CancellationToken.None);
-            Status = "清理完成，已重新统计。";
+            var rescanned = await ScanCoreAsync(CancellationToken.None);
+            const string stale = "重新统计失败，列表可能不是最新的，请点“刷新”。";
+            Status = report.Aborted
+                ? (report.RecordsUnsaved
+                    ? (report.AbortedAtCommit
+                        ? $"清理完成，但保存清理记录失败（{report.AbortReason}）；隔离区列表要到下次启动才完整。"
+                        : $"清理中断（{report.AbortReason}），保存清理记录也失败了；隔离区列表要到下次启动才完整。")
+                    : $"清理中断：{report.AbortReason}。") + (rescanned ? "已重新统计。" : stale)
+                : rescanned ? "清理完成，已重新统计。" : "清理完成，但" + stale;
         }
         catch (Exception ex)
         {
@@ -341,6 +358,8 @@ public sealed partial class AgentSpaceViewModel : ObservableObject
         if (report.Skipped > 0) text += $" 跳过 {report.Skipped} 个已变化、无法确认是否存在或被安全排除的文件。";
         if (report.AlreadyAbsent > 0) text += $" {report.AlreadyAbsent} 个已不存在，无需清理。";
         if (report.Failures.Count > 0) text += $" {report.Failures.Count} 项失败：{report.Failures[0].Reason}";
+        if (report.Aborted) text += report.AbortedAtCommit ? $" 清理已完成，但{report.AbortReason}。" : $" 清理中断：{report.AbortReason}。";
+        if (report.RecordsUnsaved && !report.AbortedAtCommit) text += " 保存清理记录也失败了，隔离区列表要到下次启动才完整。";
         return text;
     }
 }

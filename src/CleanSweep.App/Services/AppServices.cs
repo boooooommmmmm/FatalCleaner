@@ -101,7 +101,7 @@ public sealed class AppServices
         var whitelist = new Whitelist(AppPaths.WhitelistPath);
         var db = new CleanSweepDb(AppPaths.DbPath);
         var log = new OperationLog(db);
-        var quarantine = new Quarantine(db, new QuarantineOptions { RetentionDays = settings.RetentionDays }, null, guard);
+        var quarantine = new Quarantine(db, new QuarantineOptions { RetentionDays = settings.RetentionDays }, null, guard, AppPaths.TrustedSids);
         var preActions = new ServicePreActionRunner
         {
             OnRestoreFailure = msg => log.Write(null, "engine", "restore-service", null, 0, false, msg),

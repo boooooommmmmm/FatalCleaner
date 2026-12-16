@@ -1,13 +1,13 @@
 {
   "kind": "rules",
-  "version": 6,
-  "generated": "2026-10-02T14:40:59Z",
+  "version": 7,
+  "generated": "2026-12-15T09:03:56Z",
   "files": {
-    "apps.json": "2e5b3fa0da55ee909a8466097008037c0c49780d88d3ef5f5eb78e2c89eee650",
+    "apps.json": "809d385d9800a09242f06e7b7ea9c37ebf9615b326ed8a335570af3be44e4be4",
     "browsers.json": "3c030fc5cbb816a43fdd8ef2bff54f26a4919fc4cbff388ddfe874d38cbd271d",
     "dev.json": "b859f1c4e949364418392684b79cacb45adfa7e017581c62a637f82ccc605d45",
     "system.json": "0e3bc2c1eea18d452e616f4a261023b552021cff3638170981a83bbfb41f5643"
   },
   "keyId": "release-2026-09",
-  "signature": "g6Oc6/a8D8inxuXNWsB6XgBCsnL9tNi/kIkpZVTu1dZ4KYHFW0nl7pRZU/QVJsodflP\u002BNfB1On1mlzT1b\u002Blgeg=="
+  "signature": "KyrS8pTKpfyiewoijX32VUx413lnMmkLA4ggcZEk3BFkIc2BjQK\u002BpIL01W34ut589Y0wH5Z1/k/AEvIbZ18Ilg=="
 }

@@ -80,7 +80,7 @@ public sealed partial class CleanPageViewModel : ObservableObject
     {
         ExecutionReport = report;
         LastReport = report.Summary;
-        HasReportProblems = report.Cancelled || report.Items.Any(i => !i.Complete)
+        HasReportProblems = report.Cancelled || report.Aborted || report.Items.Any(i => !i.Complete)
             || report.Rows.Any(r => r.Kind is not null and not CleanIssueKind.AlreadyAbsent);
         HasExecutionReport = true;
         ReportFilter = ReportFilters[0];
@@ -393,6 +393,7 @@ public sealed partial class CleanPageViewModel : ObservableObject
             var serviceMessages = new List<string>();
             long serviceBytes = 0;
             bool serviceAttempted = false;
+            bool serviceRecordsUnsaved = false;
             try
             {
                 if (localItems.Count > 0)
@@ -400,7 +401,11 @@ public sealed partial class CleanPageViewModel : ObservableObject
             }
             catch (CleanCancelledException ex) { report = ex.Report; }
 
-            if (serviceItems.Count > 0 && !report.Cancelled)
+            if (serviceItems.Count > 0 && report.Aborted && !report.AbortedAtCommit)
+            {
+                serviceIssues.Add(new("execution", "提权服务", null, "本地清理中断，这些项目没有交给提权服务。", CleanIssueKind.NotProcessed));
+            }
+            else if (serviceItems.Count > 0 && !report.Cancelled)
             {
                 serviceAttempted = true;
                 Status = $"正在通过提权服务清理 {serviceItems.Count} 项…";
@@ -408,6 +413,7 @@ public sealed partial class CleanPageViewModel : ObservableObject
                 serviceMessages = result.Messages;
                 serviceBytes = result.QuarantinedBytes;
                 serviceOutcomes = result.Outcomes;
+                serviceRecordsUnsaved = result.RecordsUnsaved;
                 serviceIssues = result.Issues;
                 report.Cancelled |= result.Cancelled;
             }
@@ -425,7 +431,10 @@ public sealed partial class CleanPageViewModel : ObservableObject
             ApplyCleanResults(selected, results);
 
             var summary = $"{report.FilesQuarantined} 个文件与 {report.DirectoriesQuarantined} 个目录移入隔离区（{Format.Bytes(report.QuarantinedBytes)}，到期或永久删除后释放）";
-            if (report.RegistryEntriesRemoved > 0) summary += $"，删除 {report.RegistryEntriesRemoved} 项注册表 / 服务 / 任务（已备份，可在设置中还原）";
+            if (report.RegistryEntriesRemoved > 0)
+                summary += report.RecordsUnsaved
+                    ? $"，删除 {report.RegistryEntriesRemoved} 项注册表 / 服务 / 任务（备份文件已保存，但备份记录未能写入设置列表；需要还原时请手动导入 {CleanSweep.Core.Storage.AppPaths.RegistryBackupDir} 下的 .reg 文件，计划任务备份是同目录 tasks 子目录下的 .xml 文件）"
+                    : $"，删除 {report.RegistryEntriesRemoved} 项注册表 / 服务 / 任务（已备份，可在设置中还原）";
             if (report.RegistryEntriesAlreadyAbsent > 0) summary += $"，{report.RegistryEntriesAlreadyAbsent} 项注册表目标已不存在，无需清理（已从列表移除）";
             if (report.FreedBytes > 0) summary += $"，直接释放 {Format.Bytes(report.FreedBytes)}";
             if (report.InUse > 0) summary += $"，{report.InUse} 个文件正在被其他程序使用，这次跳过（关闭相关程序后重新扫描即可）";
@@ -436,14 +445,33 @@ public sealed partial class CleanPageViewModel : ObservableObject
             if (serviceAttempted) summary += $"；提权服务请求 {serviceItems.Count} 项（{Format.Bytes(serviceBytes)}）" + (serviceMessages.Count > 0 ? $"，{serviceMessages.Count} 条问题" : "");
             summary += $"。耗时 {report.Elapsed.TotalSeconds:0.#} 秒。";
 
+            // 记录没保存下来：本地批次的收尾提交失败，或提权服务侧任何一批的收尾提交失败
+            bool recordsUnsaved = report.RecordsUnsaved || serviceRecordsUnsaved;
             HasReportProblems = incomplete.Count > 0 || report.Failures.Count > 0 || serviceMessages.Count > 0;
             LastReport = summary;
             Status = incomplete.Count > 0 ? "清理完成，部分项目未能清完，已在列表中标出剩余。重新扫描可刷新这些项目的内容。" : "清理完成。";
+            if (serviceAttempted && serviceRecordsUnsaved)
+                Status = incomplete.Count > 0
+                    ? "清理完成，部分项目未能清完，已在列表中标出剩余；提权服务保存清理记录失败，隔离区列表暂时不完整，重启程序后会按元数据补全。"
+                    : "清理完成，但提权服务保存清理记录失败：隔离区列表暂时不完整，重启程序后会按元数据补全。";
 
             if (report.Cancelled)
             {
                 summary = "清理已取消。" + summary;
-                Status = "已取消，已返回的结果保留如下；未确认完成的项目请重新扫描。";
+                Status = "已取消，已返回的结果保留如下；未确认完成的项目请重新扫描。"
+                    + (recordsUnsaved ? "保存清理记录失败：隔离区列表暂时不完整，重启程序后会按元数据补全。" : "");
+            }
+            if (report.Aborted)
+            {
+                summary = (report.AbortedAtCommit ? $"清理已完成，但{report.AbortReason}" : $"清理中断：{report.AbortReason}") + "。" + summary;
+                // 本地批次收尾失败后服务阶段又被取消：保留"已取消"的状态，只在汇总里带上中止原因
+                if (!report.Cancelled)
+                    Status = recordsUnsaved
+                        ? (report.AbortedAtCommit
+                            ? "清理已完成，但保存清理记录失败：隔离区列表暂时不完整，重启程序后会按元数据补全。"
+                            : "清理中断，且保存清理记录失败：隔离区列表暂时不完整，重启程序后会按元数据补全。")
+                        : "清理中断：已处理的结果已更新到列表，未处理的项目保持原样。解决问题后请重新扫描再试。";
+                serviceIssues.Add(new("execution", "本次清理", null, report.AbortReason ?? "清理中断", CleanIssueKind.NotProcessed));
             }
             SetExecutionReport(CleanExecutionReport.Create(Title, selected.Select(v => v.Item).ToList(), report,
                 serviceItems.Select(v => v.Item.Id).ToHashSet(StringComparer.Ordinal), serviceOutcomes, serviceIssues, summary));

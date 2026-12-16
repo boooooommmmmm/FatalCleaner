@@ -111,33 +111,61 @@ public sealed partial class QuarantineViewModel : ObservableObject
 
     private string? SelectedVolumeRoot => Volumes.FirstOrDefault(v => v.IsSelected)?.Root;
 
+    private bool _readFailed;
+
     [RelayCommand]
     private void Refresh()
+    {
+        try
+        {
+            RefreshCore();
+            // 上次读取失败留下的提示不能一直挂着：列表已经更新，还显示旧的失败原因会像又失败了一次。
+            // 只在状态栏仍是那条失败提示时替换，不动"已恢复到 X"之类的操作结果
+            if (_readFailed)
+            {
+                _readFailed = false;
+                if (Status.StartsWith("读取隔离区失败：", StringComparison.Ordinal)) Status = "隔离区列表已刷新。";
+            }
+        }
+        catch (Exception ex)
+        {
+            // 数据库不可用时保留原列表，只在状态栏说明；否则单行操作失败后的 finally 与每次切换到本页都会弹出未处理的错误
+            _readFailed = true;
+            Status = "读取隔离区失败：" + ex.Message;
+        }
+    }
+
+    private void RefreshCore()
     {
         _all = _s.Quarantine.ListActive();
         var now = DateTime.UtcNow;
         _suppressFilter = true;
-
-        // 概览卡：保留已选中的盘（刷新后它还在的话）
-        var selectedRoot = SelectedVolumeRoot;
-        Volumes.Clear();
-        foreach (var v in QuarantineOverview.ByVolume(_all, now, _s.Quarantine.GetQuarantineRoot))
+        try
         {
-            var card = new QuarantineVolumeCard { Summary = v, IsSelected = string.Equals(v.Root, selectedRoot, StringComparison.OrdinalIgnoreCase) };
-            card.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(QuarantineVolumeCard.IsSelected)) ApplyFilter(); };
-            Volumes.Add(card);
+            // 概览卡：保留已选中的盘（刷新后它还在的话）
+            var selectedRoot = SelectedVolumeRoot;
+            Volumes.Clear();
+            foreach (var v in QuarantineOverview.ByVolume(_all, now, _s.Quarantine.GetQuarantineRoot))
+            {
+                var card = new QuarantineVolumeCard { Summary = v, IsSelected = string.Equals(v.Root, selectedRoot, StringComparison.OrdinalIgnoreCase) };
+                card.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(QuarantineVolumeCard.IsSelected)) ApplyFilter(); };
+                Volumes.Add(card);
+            }
+
+            var selectedBatchId = SelectedBatch?.Batch?.BatchId;
+            Batches.Clear();
+            Batches.Add(new QuarantineBatchOption());
+            foreach (var b in QuarantineOverview.ByBatch(_all)) Batches.Add(new QuarantineBatchOption { Batch = b });
+            SelectedBatch = Batches.FirstOrDefault(b => b.Batch?.BatchId == selectedBatchId) ?? Batches[0];
+
+            Summary = _all.Count == 0
+                ? "隔离区为空。"
+                : $"{_all.Count:N0} 项，共 {Format.Bytes(_all.Sum(e => e.SizeBytes))}，分布在 {Volumes.Count} 个磁盘。默认保留 {_s.Settings.RetentionDays} 天后自动删除。";
         }
-
-        var selectedBatchId = SelectedBatch?.Batch?.BatchId;
-        Batches.Clear();
-        Batches.Add(new QuarantineBatchOption());
-        foreach (var b in QuarantineOverview.ByBatch(_all)) Batches.Add(new QuarantineBatchOption { Batch = b });
-        SelectedBatch = Batches.FirstOrDefault(b => b.Batch?.BatchId == selectedBatchId) ?? Batches[0];
-
-        Summary = _all.Count == 0
-            ? "隔离区为空。"
-            : $"{_all.Count:N0} 项，共 {Format.Bytes(_all.Sum(e => e.SizeBytes))}，分布在 {Volumes.Count} 个磁盘。默认保留 {_s.Settings.RetentionDays} 天后自动删除。";
-        _suppressFilter = false;
+        finally
+        {
+            _suppressFilter = false;
+        }
         ApplyFilter();
     }
 
@@ -208,11 +236,13 @@ public sealed partial class QuarantineViewModel : ObservableObject
     /// 按隔离项 ID + 对象标识交给服务重做一次（服务核对自己索引里的同一条与归属用户，再做同样的元数据与护栏校验）。
     /// "拒绝访问"同时认 UnauthorizedAccessException 与句柄级移动包装的 IOException。
     /// </summary>
-    private async Task<string?> WithServiceFallbackAsync(Func<string?> local, ElevatedOperation op, QuarantineEntry entry)
+    private async Task<(string? Target, bool IndexPending, string? Reason)> WithServiceFallbackAsync(Func<Task<string?>> local, ElevatedOperation op, QuarantineEntry entry)
     {
         try
         {
-            return local();
+            var target = await local();
+            var warning = _s.Quarantine.LastIndexWarning;   // 只读一次：启动维护里的淘汰可能正好改写它
+            return (target, warning is not null, warning);
         }
         catch (Exception ex) when (AccessDenied.Is(ex) && _s.Elevation.CanDelegateQuarantine)
         {
@@ -220,11 +250,15 @@ public sealed partial class QuarantineViewModel : ObservableObject
         }
     }
 
-    private static async Task<string> DelegateAsync(ElevatedOperation op, QuarantineEntry entry)
+    private static async Task<(string? Target, bool IndexPending, string? Reason)> DelegateAsync(ElevatedOperation op, QuarantineEntry entry)
     {
         var r = await ElevationClient.SendAsync(new ElevationRequest(op, ItemId: entry.Id, ItemKey: Quarantine.ObjectKey(entry)), TimeSpan.FromMinutes(5));
         if (!r.Success) throw new InvalidOperationException("提权服务：" + r.Message);
-        return r.Message;
+        // 恢复：Payload 是路径；旧服务没有 Payload 时退回从应答文本里取
+        var target = r.Payload ?? (op == ElevatedOperation.RestoreQuarantineItem && r.Message.StartsWith("已恢复到 ", StringComparison.Ordinal)
+            ? r.Message["已恢复到 ".Length..]
+            : null);
+        return (target, r.IndexPending, null);
     }
 
     [RelayCommand(CanExecute = nameof(NotBusy))]
@@ -234,13 +268,13 @@ public sealed partial class QuarantineViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            var target = await WithServiceFallbackAsync(() => _s.Quarantine.Restore(row.Entry.Id), ElevatedOperation.RestoreQuarantineItem, row.Entry);
-            _s.Log.Write(null, row.Entry.ModuleId, "restore", target, row.Entry.SizeBytes, true);
-            Status = $"已恢复到 {target}";
+            var (target, indexPending, reason) = await WithServiceFallbackAsync(() => Task.Run(() => (string?)_s.Quarantine.Restore(row.Entry.Id)), ElevatedOperation.RestoreQuarantineItem, row.Entry);
+            LogQuietly(row.Entry.ModuleId, "restore", target, row.Entry.SizeBytes, true);
+            Status = $"已恢复到 {target}" + IndexNote(indexPending, reason);
         }
         catch (Exception ex)
         {
-            _s.Log.Write(null, row.Entry.ModuleId, "restore", row.Entry.OriginalPath, 0, false, ex.Message);
+            LogQuietly(row.Entry.ModuleId, "restore", row.Entry.OriginalPath, 0, false, ex.Message);
             MessageBox.Show($"恢复失败：{ex.Message}" + ElevationAdvice(ex), "隔离区", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -249,6 +283,16 @@ public sealed partial class QuarantineViewModel : ObservableObject
             Refresh();
         }
     }
+
+    /// <summary>失败路径与汇总上的日志：数据库不可用时不能再让日志写入把对话框或状态顶掉。</summary>
+    private void LogQuietly(string moduleId, string action, string? target, long bytes, bool ok, string? note = null)
+    {
+        try { _s.Log.Write(null, moduleId, action, target, bytes, ok, note); } catch { }
+    }
+
+    /// <summary>文件已恢复 / 已删除、只是索引标记没写进去时的说明。本地操作给出原因；委托给提权服务时只说明是服务侧。</summary>
+    private static string IndexNote(bool pending, string? reason) =>
+        pending ? $"（{reason ?? "提权服务侧索引标记未写入"}；列表要到下次启动核对时清理）" : "";
 
     private string ElevationAdvice(Exception ex) =>
         AccessDenied.Is(ex) && !_s.Elevation.IsElevated ? "\n\n该位置需要管理员权限，请点击左下角“以管理员身份重新启动”后再试。" : "";
@@ -265,7 +309,7 @@ public sealed partial class QuarantineViewModel : ObservableObject
         await RunBulkAsync("正在恢复", rows, row =>
         {
             _s.Quarantine.Restore(row.Entry.Id);
-            _s.Log.Write(null, row.Entry.ModuleId, "restore", row.Entry.OriginalPath, row.Entry.SizeBytes, true);
+            LogQuietly(row.Entry.ModuleId, "restore", row.Entry.OriginalPath, row.Entry.SizeBytes, true);
         }, ElevatedOperation.RestoreQuarantineItem, "已恢复");
     }
 
@@ -278,13 +322,15 @@ public sealed partial class QuarantineViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            await WithServiceFallbackAsync(() => { _s.Quarantine.Purge(row.Entry.Id); return null; }, ElevatedOperation.PurgeQuarantineItem, row.Entry);
-            _s.Log.Write(null, row.Entry.ModuleId, "purge", row.Entry.OriginalPath, row.Entry.SizeBytes, true);
+            // 目录项要递归逐个删文件：放到后台线程，大目录不会卡住界面
+            var (_, indexPending, reason) = await WithServiceFallbackAsync(() => Task.Run(() => { _s.Quarantine.Purge(row.Entry.Id); return (string?)null; }), ElevatedOperation.PurgeQuarantineItem, row.Entry);
+            LogQuietly(row.Entry.ModuleId, "purge", row.Entry.OriginalPath, row.Entry.SizeBytes, true);
+            Status = "已永久删除。" + IndexNote(indexPending, reason);
         }
         catch (Exception ex)
         {
             // 删除失败时记录保留，文件仍可恢复
-            _s.Log.Write(null, row.Entry.ModuleId, "purge", row.Entry.OriginalPath, 0, false, ex.Message);
+            LogQuietly(row.Entry.ModuleId, "purge", row.Entry.OriginalPath, 0, false, ex.Message);
             MessageBox.Show($"删除失败：{ex.Message}\n\n该项仍保留在隔离区。" + ElevationAdvice(ex), "隔离区", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -305,8 +351,9 @@ public sealed partial class QuarantineViewModel : ObservableObject
         if (MessageBox.Show($"永久删除{scope}（{Format.Bytes(bytes)}）？此操作不可恢复。",
                 "清空隔离区", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
 
-        await RunBulkAsync("正在删除", rows, row => _s.Quarantine.Purge(row.Entry.Id), ElevatedOperation.PurgeQuarantineItem, "已永久删除");
-        _s.Log.Write(null, "quarantine", "purge-all", null, bytes, true, $"{rows.Count} 项");
+        var (ok, fail) = await RunBulkAsync("正在删除", rows, row => _s.Quarantine.Purge(row.Entry.Id), ElevatedOperation.PurgeQuarantineItem, "已永久删除");
+        var all = ok == rows.Count;
+        LogQuietly("quarantine", "purge-all", null, all ? bytes : 0, all, all ? $"{rows.Count} 项" : $"成功 {ok} 项，失败 {fail} 项");
     }
 
     /// <summary>概览卡上的"释放此盘"：永久删除该盘上的全部隔离项，不受当前筛选影响。</summary>
@@ -320,8 +367,9 @@ public sealed partial class QuarantineViewModel : ObservableObject
         if (MessageBox.Show($"永久删除 {card.Root} 上的全部 {rows.Count:N0} 个隔离项（{Format.Bytes(bytes)}）？此操作不可恢复，其他磁盘的隔离项不受影响。",
                 $"释放 {card.Root}", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
 
-        await RunBulkAsync("正在删除", rows, row => _s.Quarantine.Purge(row.Entry.Id), ElevatedOperation.PurgeQuarantineItem, "已永久删除");
-        _s.Log.Write(null, "quarantine", "purge-volume", card.Root, bytes, true, $"{rows.Count} 项");
+        var (ok, fail) = await RunBulkAsync("正在删除", rows, row => _s.Quarantine.Purge(row.Entry.Id), ElevatedOperation.PurgeQuarantineItem, "已永久删除");
+        var all = ok == rows.Count;
+        LogQuietly("quarantine", "purge-volume", card.Root, all ? bytes : 0, all, all ? $"{rows.Count} 项" : $"成功 {ok} 项，失败 {fail} 项");
     }
 
     [RelayCommand(CanExecute = nameof(NotBusy))]
@@ -345,10 +393,10 @@ public sealed partial class QuarantineViewModel : ObservableObject
     /// 批量操作：本地事务内逐项处理；因权限失败的项先记下来，事务结束后再逐个交给提权服务
     /// （不能在持有本地索引写事务时等服务：服务删完文件要写同一份索引，会互相等）。
     /// </summary>
-    private async Task RunBulkAsync(string verb, List<QuarantineRow> rows, Action<QuarantineRow> action, ElevatedOperation op, string doneVerb)
+    private async Task<(int Ok, int Fail)> RunBulkAsync(string verb, List<QuarantineRow> rows, Action<QuarantineRow> action, ElevatedOperation op, string doneVerb)
     {
         IsBusy = true;
-        int ok = 0, fail = 0;
+        int ok = 0, fail = 0, indexWarnings = 0;
         var needService = new List<QuarantineRow>();
         try
         {
@@ -364,6 +412,7 @@ public sealed partial class QuarantineViewModel : ObservableObject
                     {
                         action(row);
                         ok++;
+                        if (_s.Quarantine.LastIndexWarning is not null) indexWarnings++;
                     }
                     catch (Exception ex) when (delegateAllowed && AccessDenied.Is(ex))
                     {
@@ -372,7 +421,7 @@ public sealed partial class QuarantineViewModel : ObservableObject
                     catch (Exception ex)
                     {
                         fail++;
-                        _s.Log.Write(null, row.Entry.ModuleId, verb, row.Entry.OriginalPath, 0, false, ex.Message);
+                        LogQuietly(row.Entry.ModuleId, verb, row.Entry.OriginalPath, 0, false, ex.Message);
                     }
                     if ((++done & 0xFF) == 0) ((IProgress<int>)progress).Report(done);
                 }
@@ -384,22 +433,29 @@ public sealed partial class QuarantineViewModel : ObservableObject
                 Status = $"{verb}（提权服务）… {i + 1}/{needService.Count}";
                 try
                 {
-                    await DelegateAsync(op, row.Entry);
-                    _s.Log.Write(null, row.Entry.ModuleId, verb, row.Entry.OriginalPath, row.Entry.SizeBytes, true, "提权服务");
+                    var (_, pending, _) = await DelegateAsync(op, row.Entry);
+                    LogQuietly(row.Entry.ModuleId, verb, row.Entry.OriginalPath, row.Entry.SizeBytes, true, "提权服务");
                     ok++;
+                    if (pending) indexWarnings++;
                 }
                 catch (Exception ex)
                 {
                     fail++;
-                    _s.Log.Write(null, row.Entry.ModuleId, verb, row.Entry.OriginalPath, 0, false, ex.Message);
+                    LogQuietly(row.Entry.ModuleId, verb, row.Entry.OriginalPath, 0, false, ex.Message);
                 }
             }
-            Status = $"{doneVerb} {ok:N0} 项" + (fail > 0 ? $"，{fail:N0} 项失败（详见清理历史）" : "") + "。";
+            Status = $"{doneVerb} {ok:N0} 项" + (fail > 0 ? $"，{fail:N0} 项失败（详见清理历史）" : "") + "。"
+                + (indexWarnings > 0 ? $"其中 {indexWarnings:N0} 项的索引标记未写入，列表要到下次启动核对时清理。" : "");
+        }
+        catch (Exception ex)
+        {
+            Status = $"{verb}未完成：{ex.Message}。剩余项目仍保留在隔离区。";
         }
         finally
         {
             IsBusy = false;
             Refresh();
         }
+        return (ok, fail);
     }
 }

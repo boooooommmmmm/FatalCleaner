@@ -17,10 +17,10 @@ public enum AgentCleanMode
     SessionLogs,
 }
 
-/// <summary>一个工具数据目录里的一个部分（例如"会话记录"）。</summary>
+/// <summary>一个工具数据目录里的一个部分（例如"会话记录"）。Protected 为 true 表示它位于受保护的开发依赖 / 运行环境目录，只展示占用。</summary>
 public sealed record AgentSpacePart(string Label, string Path, long SizeBytes, int FileCount, DateTime? NewestWriteUtc, string? Hint,
     AgentCleanMode CleanMode = AgentCleanMode.None, long? CleanableBytes = null, int? CleanableFiles = null,
-    IReadOnlyList<string>? Paths = null);
+    IReadOnlyList<string>? Paths = null, bool Protected = false);
 
 /// <summary>一个 Agent / Harness 工具的占用汇总。</summary>
 public sealed record AgentSpaceTool(string Id, string Name, IReadOnlyList<AgentSpacePart> Parts,
@@ -162,7 +162,9 @@ public static class AgentSpaceScanner
             new("LocalAppData", @"Packages\CanonicalGroupLimited*", "WSL 发行版", [], "虚拟磁盘，只能用 wsl 命令清理"),
         ]),
         new("browser-automation", "浏览器自动化缓存", [
-            new("UserProfile", @"\.cache\ms-playwright", "Playwright 浏览器", [], "可重新下载", Clean: AgentCleanMode.WholeDirectory),
+            // Windows 默认位置由 PathGuard 按"已安装的运行环境"保护（DeveloperCachePolicy），这里只展示占用。
+            new("LocalAppData", "ms-playwright", "Playwright 浏览器", [], "Windows 默认位置"),
+            new("UserProfile", @"\.cache\ms-playwright", "Playwright 浏览器（自定义位置）", [], "可重新下载", Clean: AgentCleanMode.WholeDirectory),
             new("UserProfile", @"\.cache\puppeteer", "Puppeteer 浏览器", [], "可重新下载", Clean: AgentCleanMode.WholeDirectory),
         ]),
         new("huggingface", "Hugging Face 模型缓存", [
@@ -171,8 +173,9 @@ public static class AgentSpaceScanner
     ];
 
     /// <param name="sessionRetentionDays">会话记录保留天数；0 表示不按时间清理会话记录。</param>
+    /// <param name="guard">路径护栏；给出时，位于受保护开发依赖 / 运行环境目录的部分标记为不可清理。</param>
     public static IReadOnlyList<AgentSpaceTool> Scan(IEnvironmentResolver env, IProgress<AgentSpaceProgress>? progress, CancellationToken ct,
-        int sessionRetentionDays = 0)
+        int sessionRetentionDays = 0, PathGuard? guard = null)
     {
         var tools = new List<AgentSpaceTool>();
         long bytes = 0;
@@ -184,7 +187,13 @@ public static class AgentSpaceScanner
             {
                 ct.ThrowIfCancellationRequested();
                 foreach (var dir in ResolveRoots(env, root))
-                    parts.AddRange(MeasureRoot(dir, root, spec.Roots.Length > 1, sessionRetentionDays, ct));
+                {
+                    var measured = MeasureRoot(dir, root, spec.Roots.Length > 1, sessionRetentionDays, ct);
+                    if (guard is not null)
+                        for (var i = 0; i < measured.Count; i++)
+                            if (IsProtected(guard, measured[i])) measured[i] = measured[i] with { Protected = true };
+                    parts.AddRange(measured);
+                }
             }
             if (parts.Count == 0) continue;
             var ordered = parts.OrderByDescending(p => p.SizeBytes).ToArray();
@@ -197,10 +206,14 @@ public static class AgentSpaceScanner
         return tools.OrderByDescending(t => t.SizeBytes).ToArray();
     }
 
+    /// <summary>部分是否落在 PathGuard 保护的开发依赖 / 运行环境目录里（含通配部分的所有匹配位置）。</summary>
+    private static bool IsProtected(PathGuard guard, AgentSpacePart part) =>
+        guard.IsDeveloperDataProtected(part.Path) || (part.Paths?.Any(guard.IsDeveloperDataProtected) == true);
+
     /// <summary>
     /// 为选中的部分生成清理条目，交给 CleanEngine 执行（执行前会再次核对路径、指纹与文件状态）：
     /// 会话记录在设了保留天数时只取超过天数的 *.jsonl；其余整项清理——目录整体移入隔离区，单个文件按文件处理；
-    /// "其他"只取不属于任何已知部分的直接子项，不会连带已知部分。
+    /// "其他"只取不属于任何已知部分的直接子项，不会连带已知部分。受保护的部分不生成条目。
     /// </summary>
     public static IReadOnlyList<ScanItem> BuildCleanItems(PathGuard guard, IReadOnlyList<(string ToolName, AgentSpacePart Part)> selection,
         int sessionRetentionDays, CancellationToken ct)
@@ -209,6 +222,7 @@ public static class AgentSpaceScanner
         foreach (var (tool, part) in selection)
         {
             ct.ThrowIfCancellationRequested();
+            if (part.Protected) continue;
             if (part.CleanMode == AgentCleanMode.SessionLogs && sessionRetentionDays > 0)
             {
                 var cutoff = DateTime.UtcNow.AddDays(-sessionRetentionDays);

@@ -41,9 +41,11 @@ public sealed class ServicePreActionRunner : IPreActionRunner
             return null;
         }
 
+        // 成功路径上句柄交给 RestartOnDispose 负责；这里只记下来，失败时在 catch 里释放
+        ServiceController? sc = null;
         try
         {
-            var sc = new ServiceController(arg);
+            sc = new ServiceController(arg);
             var status = sc.Status;
             if (status == ServiceControllerStatus.Stopped)
             {
@@ -74,6 +76,7 @@ public sealed class ServicePreActionRunner : IPreActionRunner
         }
         catch (Exception ex)
         {
+            sc?.Dispose();
             error = $"停止服务 {arg} 失败：{ex.Message}";
             return null;
         }

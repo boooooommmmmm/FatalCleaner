@@ -72,8 +72,11 @@ public static class FingerprintFlags
     /// <summary>程序本体 / SDK，体积大但删除后需重新下载。</summary>
     public const string ProgramBody = "programBody";
 
+    /// <summary>含用户创作的内容或未保存的文档副本，降为"建议确认"。</summary>
+    public const string UserContent = "userContent";
+
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { LoginState, License, GameSaves, DevCache, ProgramBody };
+        { LoginState, License, GameSaves, DevCache, ProgramBody, UserContent };
 }
 
 /// <summary>校验通过的应用指纹（设计文档 3.3.2 信号 B、7.2 App Fingerprint DB）。路径保留原始形式，按目标用户展开。</summary>

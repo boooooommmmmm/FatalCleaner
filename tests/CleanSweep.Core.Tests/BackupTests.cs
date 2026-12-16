@@ -199,6 +199,10 @@ public class RegistryBackupTests : IDisposable
         Assert.NotNull(RegistryBackup.ValidateRegFileScope("Windows Registry Editor Version 5.00\r\n", @"HKCU\Software\Foo"));
         // 前缀相同但不是子键（Foo 与 Foobar）
         Assert.NotNull(RegistryBackup.ValidateRegFileScope(ok.Replace("Foo\\Sub", "Foobar"), @"HKCU\Software\Foo"));
+        // 键名里带 `]`：段头以最后一个 `]` 结束
+        const string bracket = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\Foo]Bar]\r\n\"a\"=\"1\"\r\n";
+        Assert.Null(RegistryBackup.ValidateRegFileScope(bracket, @"HKCU\Software\Foo]Bar"));
+        Assert.NotNull(RegistryBackup.ValidateRegFileScope(bracket, @"HKCU\Software\Foo"));
     }
 
     [Fact]

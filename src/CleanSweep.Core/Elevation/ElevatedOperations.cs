@@ -81,8 +81,11 @@ public sealed class ElevatedOperations : IElevatedOperations
                 if (entry is null) return new ElevationResponse(false, "隔离项不存在或已处理");
                 if (Authorize(entry, client, request.ItemKey) is { } denied) return new ElevationResponse(false, denied);
                 _quarantine.Purge(id);
-                _log.Write(null, "elevation", "purge", entry.OriginalPath, entry.SizeBytes, true, client.UserName);
-                return new ElevationResponse(true, $"已永久删除隔离项 {id}");
+                // 立刻取走本次操作的索引说明：这份状态在服务里是共享的，下一个请求会清掉它
+                var indexWarning = _quarantine.LastIndexWarning;
+                // 文件已经删除：日志写不进去不能把结果改成失败
+                try { _log.Write(null, "elevation", "purge", entry.OriginalPath, entry.SizeBytes, true, client.UserName); } catch { }
+                return new ElevationResponse(true, $"已永久删除隔离项 {id}" + IndexNote(indexWarning), IndexPending: indexWarning is not null);
             }
 
             case ElevatedOperation.RestoreQuarantineItem:
@@ -92,8 +95,12 @@ public sealed class ElevatedOperations : IElevatedOperations
                 if (entry is null) return new ElevationResponse(false, "隔离项不存在或已处理");
                 if (Authorize(entry, client, request.ItemKey) is { } denied) return new ElevationResponse(false, denied);
                 var path = _quarantine.Restore(id);
-                _log.Write(null, "elevation", "restore", path, 0, true, client.UserName);
-                return new ElevationResponse(true, $"已恢复到 {path}");
+                // 立刻取走本次操作的索引说明：这份状态在服务里是共享的，下一个请求会清掉它
+                var indexWarning = _quarantine.LastIndexWarning;
+                // 文件已经恢复：日志写不进去不能把结果改成失败
+                try { _log.Write(null, "elevation", "restore", path, 0, true, client.UserName); } catch { }
+                // Payload 是恢复到的路径，客户端据此写自己的状态与日志（不依赖应答文本）
+                return new ElevationResponse(true, $"已恢复到 {path}" + IndexNote(indexWarning), Payload: path, IndexPending: indexWarning is not null);
             }
 
             case ElevatedOperation.PurgeExpiredQuarantine:
@@ -123,6 +130,9 @@ public sealed class ElevatedOperations : IElevatedOperations
                 return new ElevationResponse(false, "不支持的指令");
         }
     }
+
+    /// <summary>文件操作已完成、只是索引标记没写进去时的说明。</summary>
+    private static string IndexNote(string? warning) => warning is null ? "" : $"（{warning}；列表要到下次启动核对时清理）";
 
     /// <summary>
     /// 对象级授权：界面给出的对象标识必须与服务索引里的这一条一致（两份索引的数字 ID 撞车时拒绝）；
@@ -199,10 +209,12 @@ public sealed class ElevatedOperations : IElevatedOperations
             foreach (var item in items)
             {
                 var outcome = report.Outcomes.GetValueOrDefault(item.Id);
-                var state = outcome is null || outcome.Untouched ? StateSkipped : outcome.Failed > 0 ? StateFailed : outcome.Skipped > 0 ? StateSkipped : StateDone;
+                var state = outcome is null || outcome.Untouched ? StateSkipped
+                    : outcome.Failed > 0 ? StateFailed
+                    : outcome.Skipped > 0 || (report.Aborted && outcome.RemainingCount > 0) ? StateSkipped : StateDone;
                 var reason = state == StateDone ? null : report.Failures.FirstOrDefault(f => f.ItemId == item.Id)?.Reason
                     ?? report.InUseFiles.FirstOrDefault(f => f.ItemId == item.Id)?.Reason
-                    ?? (state == StateSkipped ? "有文件被跳过（已变化或在白名单中）" : null);
+                    ?? (state == StateSkipped ? (report.Aborted ? "清理中断，未处理" : "有文件被跳过（已变化或在白名单中）") : null);
                 var issue = report.Failures.Concat(report.InUseFiles).Concat(report.SkippedDetails).FirstOrDefault(f => f.ItemId == item.Id);
                 results[item.Id] = new ItemResult(item.Id, state, issue?.Reason ?? reason, issue?.Kind);
             }
@@ -211,11 +223,13 @@ public sealed class ElevatedOperations : IElevatedOperations
         var payload = ElevationProtocol.ToJson(new RuleCleanPayload(
             report.QuarantinedBytes, report.FilesQuarantined, report.DirectoriesQuarantined,
             results.Values.OrderBy(r => r.ItemId, StringComparer.OrdinalIgnoreCase).ToArray(),
-            report.Failures.Select(f => new FailureDto(f.ItemId, f.Path, f.Reason)).Take(50).ToArray()));
+            report.Failures.Select(f => new FailureDto(f.ItemId, f.Path, f.Reason)).Take(50).ToArray(),
+            report.Aborted, report.AbortReason, report.AbortedAtCommit, report.RecordsUnsaved));
         var ok = report.Failures.Count == 0 && results.Values.All(r => r.State == StateDone);
         var message = items.Count == 0 && results.Count == 0
             ? "没有可清理的内容"
             : $"{report.FilesQuarantined} 个文件、{report.DirectoriesQuarantined} 个目录移入隔离区，{results.Values.Count(r => r.State != StateDone)} 个条目未完成";
+        if (report.Aborted) message += report.AbortedAtCommit ? "；" + report.AbortReason : "；清理中断：" + report.AbortReason;
         return new ElevationResponse(ok, message, payload);
     }
 
@@ -237,8 +251,9 @@ public sealed class ElevatedOperations : IElevatedOperations
     /// <summary>每个请求条目的明确结果：done / changed / skipped / failed / notfound / nosnapshot。</summary>
     public sealed record ItemResult(string ItemId, string State, string? Reason, CleanIssueKind? Kind = null);
 
-    /// <summary>提权服务执行结果的载荷。</summary>
-    public sealed record RuleCleanPayload(long QuarantinedBytes, int Files, int Directories, ItemResult[] Results, FailureDto[] Failures)
+    /// <summary>提权服务执行结果的载荷。Aborted 为 true 表示服务侧批次因错误中止（收尾提交失败时所有条目仍是 done，客户端要靠它提示）；AbortedAtCommit 表示只是收尾提交失败；RecordsUnsaved 表示服务侧的记录没保存下来（批次中途已中止或被取消时同样为 true）。</summary>
+    public sealed record RuleCleanPayload(long QuarantinedBytes, int Files, int Directories, ItemResult[] Results, FailureDto[] Failures,
+        bool Aborted = false, string? AbortReason = null, bool AbortedAtCommit = false, bool RecordsUnsaved = false)
     {
         /// <summary>没有明确完成的条目 ID。</summary>
         public string[] Incomplete => Results.Where(r => r.State != StateDone).Select(r => r.ItemId).ToArray();

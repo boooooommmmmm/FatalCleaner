@@ -140,6 +140,8 @@ public sealed partial class MemoryViewModel : ObservableObject
         if (MessageBox.Show("清空待机列表会丢弃系统缓存的文件内容，之后打开程序与文件会短暂变慢，直到缓存重新建立。只在内存紧张（如大型游戏前）时才有意义。\n\n继续？",
                 "清空待机列表", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         IsBusy = true;
+        // 清空已经生效之后读内存状态失败，不能报成"清空失败"
+        bool purged = false;
         try
         {
             var before = MemoryManager.GetStatus();
@@ -149,11 +151,16 @@ public sealed partial class MemoryViewModel : ObservableObject
                 Status = "清空失败：" + err;
                 return;
             }
+            purged = true;
             await Task.Delay(500);
             var after = MemoryManager.GetStatus();
             Status = $"已清空待机列表：可用内存 {Format.Bytes(before.AvailableBytes)} → {Format.Bytes(after.AvailableBytes)}。";
             MemoryText = $"物理内存 {Format.Bytes(after.TotalBytes)}，已用 {Format.Bytes(after.InUseBytes)}，可用 {Format.Bytes(after.AvailableBytes)}";
             UsedPercent = after.UsedFraction * 100;
+        }
+        catch (Exception ex)
+        {
+            Status = purged ? "已清空待机列表，但读取内存状态失败：" + ex.Message : "清空失败：" + ex.Message;
         }
         finally
         {
@@ -177,6 +184,10 @@ public sealed partial class MemoryViewModel : ObservableObject
                 Status = $"已结束 {row.Name}。";
             }
             else Status = $"未能结束 {row.Name}：{err}";
+        }
+        catch (Exception ex)
+        {
+            Status = $"未能结束 {row.Name}：{ex.Message}";
         }
         finally
         {

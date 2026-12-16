@@ -1,10 +1,10 @@
 {
   "kind": "fingerprints",
-  "version": 6,
-  "generated": "2026-10-08T03:09:36Z",
+  "version": 7,
+  "generated": "2026-12-15T09:03:57Z",
   "files": {
-    "fingerprints.json": "5f956e1d679b7a577d42f92287a89f23d7107b0c68d04a9a48e1c12d08c22a9f"
+    "fingerprints.json": "36fe800f40b8cf3d5625c6e4598ec666cd6159257e981a924fc2bad2c32b99be"
   },
   "keyId": "release-2026-09",
-  "signature": "qjWfD//zPjnls93YnEhL1RHhOl5nVp/PRibZzNTANebRE2Z5JhbRJvZvueU2WE7M1Xk048H0OxQantAuwfSTVA=="
+  "signature": "YmFS5vzzNOT6uQmyIUotFK9ULI/g90Wa8wrUDD8ye1BoH1v1HhLi5LxG43vGIHTe8ArUwmOwcH2idlZE10qFvQ=="
 }

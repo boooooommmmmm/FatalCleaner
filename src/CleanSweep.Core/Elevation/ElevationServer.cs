@@ -105,9 +105,12 @@ public sealed class ElevationServer : IDisposable
     internal PipeSecurity BuildSecurity()
     {
         var security = new PipeSecurity();
+        // 所有者显式设成当前身份：客户端按所有者判断服务端是不是提权服务（LocalSystem）或本用户自己的进程。
+        // 不依赖令牌默认所有者（提权令牌默认是 Administrators，调试用的提权 --console 会被客户端拒绝）
+        var me = WindowsIdentity.GetCurrent().User;
+        if (me is not null) security.SetOwner(me);
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-        var me = WindowsIdentity.GetCurrent().User;
         if (me is not null) security.AddAccessRule(new PipeAccessRule(me, PipeAccessRights.FullControl, AccessControlType.Allow));
         foreach (var sid in _options.AllowedClientSids)
         {
@@ -177,7 +180,8 @@ public sealed class ElevationServer : IDisposable
 
     private static async Task TryWrite(Stream s, ElevationResponse r, CancellationToken ct)
     {
-        try { await ElevationProtocol.WriteAsync(s, r, ct).ConfigureAwait(false); } catch { }
+        // 响应按放宽后的上限：执行已经完成，不能因为结果太多就把整批结果丢掉
+        try { await ElevationProtocol.WriteAsync(s, r, ct, ElevationProtocol.MaxResponseBytes).ConfigureAwait(false); } catch { }
     }
 
     /// <summary>核对连接方。返回 null 表示通过，否则为拒绝原因。</summary>

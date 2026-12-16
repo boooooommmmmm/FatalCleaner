@@ -45,9 +45,9 @@
       "id": "docker-desktop", "app": "Docker Desktop", "publisher": "Docker Inc.",
       "paths": ["%UserProfile%\\.docker", "%AppData%\\Docker", "%AppData%\\Docker Desktop", "%LocalAppData%\\Docker"],
       "detect": { "anyOf": [ { "installedName": "Docker Desktop" }, { "command": "docker" } ] },
-      "flags": ["devCache"],
+      "flags": ["devCache", "programBody", "loginState"],
       "cachePaths": ["%LocalAppData%\\Docker\\log"],
-      "note": "Docker Desktop 配置与日志。WSL 虚拟磁盘（ext4.vhdx）只显示体积，不删除。"
+      "note": "Docker Desktop 配置与日志。%LocalAppData%\\Docker 含 WSL 虚拟磁盘（ext4.vhdx：镜像、容器与卷），清理前请确认不再需要。"
     },
     {
       "id": "cargo", "app": "Rust (cargo / rustup)", "publisher": "Rust Foundation",
@@ -275,6 +275,7 @@
       "id": "notepadpp", "app": "Notepad++", "publisher": "Notepad++ Team",
       "paths": ["%AppData%\\Notepad++"],
       "detect": { "anyOf": [ { "installedName": "Notepad++" }, { "registry": "HKLM\\Software\\Notepad++" } ] },
+      "flags": ["userContent"],
       "note": "含未保存的会话备份（backup 目录）。"
     },
     {

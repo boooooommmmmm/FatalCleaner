@@ -82,6 +82,8 @@ public sealed partial class UpdateCacheViewModel : ObservableObject
                 Status = $"{report.FilesQuarantined} 个文件移入隔离区，{Format.Bytes(report.QuarantinedBytes)}；到期或永久删除后释放空间。";
                 if (report.IncompleteItemIds.Count > 0)
                     Status += $" {report.IncompleteItemIds.Count} 项未完成，已保留；请重新预览。";
+                if (report.Aborted) Status += report.AbortedAtCommit ? $" 清理已完成，但{report.AbortReason}。" : $" 清理中断：{report.AbortReason}。";
+                if (report.RecordsUnsaved && !report.AbortedAtCommit) Status += " 保存清理记录也失败了，隔离区列表要到下次启动才完整。";
             })) Status = "更新操作进行中，本次未清理。";
         }
         catch (Exception ex) { Status = "未完成缓存清理：" + ex.Message; }

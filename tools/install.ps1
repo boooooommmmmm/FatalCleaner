@@ -31,15 +31,42 @@ if (Get-Service CleanSweepElevation -ErrorAction SilentlyContinue) {
 Get-Process CleanSweep.Service -ErrorAction SilentlyContinue | Stop-Process -Force
 
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
-robocopy $Source $Target /MIR /NJH /NJS /NFL /NDL | Out-Null
+# 旧安装清单先读出来：它记录了本程序上一次安装拥有的文件
+$oldManifest = Join-Path $Target "install-files.txt"
+$oldFiles = @()
+if (Test-Path -LiteralPath $oldManifest) { $oldFiles = @(Get-Content -LiteralPath $oldManifest -Encoding UTF8) }
+# 只复制、不镜像：目标目录里用户自己放的文件不动（与自更新的规则一致；Inno 卸载脚本仍会清空整个安装目录）
+robocopy $Source $Target /E /NJH /NJS /NFL /NDL | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "复制文件失败（robocopy $LASTEXITCODE）" }
+
+# 新清单里没有的旧文件是本程序淘汰的文件，删掉；清单之外的任何东西都不碰
+$newManifest = Join-Path $Source "install-files.txt"
+if ($oldFiles.Count -gt 0 -and (Test-Path -LiteralPath $newManifest)) {
+    $newFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in @(Get-Content -LiteralPath $newManifest -Encoding UTF8)) {
+        $relative = $line.Trim()
+        if ($relative -ne '' -and -not $relative.StartsWith('#')) { [void]$newFiles.Add($relative.Replace('/', '\')) }
+    }
+    $targetFull = [IO.Path]::GetFullPath($Target).TrimEnd('\')
+    foreach ($line in $oldFiles) {
+        $relative = $line.Trim()
+        if ($relative -eq '' -or $relative.StartsWith('#') -or $newFiles.Contains($relative.Replace('/', '\'))) { continue }
+        if ([IO.Path]::IsPathRooted($relative) -or $relative.Contains(':') -or ($relative -split '[/\\]') -contains '..') { continue }
+        $full = [IO.Path]::GetFullPath((Join-Path $targetFull $relative))
+        if (-not $full.StartsWith($targetFull + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (Test-Path -LiteralPath $full -PathType Leaf) { Remove-Item -LiteralPath $full -Force }
+    }
+}
 
 $data = Join-Path $env:ProgramData "CleanSweep"
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 
 if (-not $NoService) {
     & (Join-Path $Target "CleanSweep.Service.exe") --install
-    if ($LASTEXITCODE -ne 0) { Write-Warning "提权服务安装失败（$LASTEXITCODE），程序仍可用“以管理员身份重新启动”方式工作" }
+    if ($LASTEXITCODE -ne 0) {
+        if ($LASTEXITCODE -eq 4) { Write-Warning "提权服务安装失败（4）：数据目录或服务配置不可用，原因见上方输出；请按提示处理后重新运行本脚本" }
+        else { Write-Warning "提权服务安装失败（$LASTEXITCODE），原因见上方输出；程序仍可用“以管理员身份重新启动”方式工作" }
+    }
 }
 
 # 快捷方式

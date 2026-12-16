@@ -55,14 +55,25 @@ public sealed partial class ContextMenuRow : ObservableObject
     partial void OnEnabledChanged(bool value)
     {
         if (_suppress) return;
-        var (ok, msg) = _apply(this, !value);
-        Message = msg;
-        if (!ok)
+        try
         {
-            _suppress = true;
-            Enabled = !value;
-            _suppress = false;
+            var (ok, msg) = _apply(this, !value);
+            Message = msg;
+            if (!ok) Revert(value);
         }
+        catch (Exception ex)
+        {
+            // 开关的属性 setter 里不能让异常逃出去：结果提示要显示出来，开关要弹回原状
+            Message = "操作失败：" + ex.Message;
+            Revert(value);
+        }
+    }
+
+    private void Revert(bool value)
+    {
+        _suppress = true;
+        Enabled = !value;
+        _suppress = false;
     }
 }
 
@@ -129,6 +140,20 @@ public sealed partial class OptimizeViewModel : ObservableObject
         IsBusy = true;
         try
         {
+            var error = await ReloadAsync();
+            Status = error is null ? "每项都附风险说明与恢复方式，请逐项决定；本程序不提供“一键全关”。" : "读取失败：" + error;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    /// <summary>重新读取各项状态；成功返回 null，失败返回原因（不改状态栏，由调用方决定怎么写）。</summary>
+    private async Task<string?> ReloadAsync()
+    {
+        try
+        {
             var states = await Task.Run(_s.ServiceTweaks.QueryStates);
             Services.Clear();
             foreach (var st in states.Where(x => x.Installed)) Services.Add(new ServiceTweakRow { State = st });
@@ -156,15 +181,11 @@ public sealed partial class OptimizeViewModel : ObservableObject
             VisualEffects = SystemTweaks.GetVisualEffectsSetting();
             await LoadContextMenusAsync();
             HasLoaded = true;
-            Status = "每项都附风险说明与恢复方式，请逐项决定；本程序不提供“一键全关”。";
+            return null;
         }
         catch (Exception ex)
         {
-            Status = "读取失败：" + ex.Message;
-        }
-        finally
-        {
-            IsBusy = false;
+            return ex.Message;
         }
     }
 
@@ -192,13 +213,28 @@ public sealed partial class OptimizeViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            var (ok, message) = await Task.Run(() => _s.ServiceTweaks.SetManual(row.State.Tweak.ServiceName, manual));
-            Status = message;
-            if (ok)
+            bool done;
+            try
             {
-                var states = await Task.Run(_s.ServiceTweaks.QueryStates);
-                Services.Clear();
-                foreach (var st in states.Where(x => x.Installed)) Services.Add(new ServiceTweakRow { State = st });
+                var (ok, message) = await Task.Run(() => _s.ServiceTweaks.SetManual(row.State.Tweak.ServiceName, manual));
+                Status = message;
+                done = ok;
+            }
+            catch (Exception ex)
+            {
+                Status = $"服务操作失败：{ex.Message}";
+                done = false;
+            }
+            // 服务已经改好：重新查询状态失败不能把它报成"操作失败"
+            if (done)
+            {
+                try
+                {
+                    var states = await Task.Run(_s.ServiceTweaks.QueryStates);
+                    Services.Clear();
+                    foreach (var st in states.Where(x => x.Installed)) Services.Add(new ServiceTweakRow { State = st });
+                }
+                catch (Exception ex) { Status += $"（刷新服务状态失败：{ex.Message}）"; }
             }
         }
         finally
@@ -214,14 +250,29 @@ public sealed partial class OptimizeViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            var (ok, msg) = await _s.SystemTweaks.SetActivePowerPlanAsync(SelectedPowerPlan.Id);
-            Status = msg;
-            if (ok)
+            bool done;
+            try
             {
-                var plans = await SystemTweaks.GetPowerPlansAsync();
-                PowerPlans.Clear();
-                foreach (var p in plans) PowerPlans.Add(p);
-                SelectedPowerPlan = plans.FirstOrDefault(p => p.Active);
+                var (ok, msg) = await _s.SystemTweaks.SetActivePowerPlanAsync(SelectedPowerPlan.Id);
+                Status = msg;
+                done = ok;
+            }
+            catch (Exception ex)
+            {
+                Status = $"切换电源计划失败：{ex.Message}";
+                done = false;
+            }
+            // 电源计划已经切换：重新查询失败不能把它报成"切换失败"
+            if (done)
+            {
+                try
+                {
+                    var plans = await SystemTweaks.GetPowerPlansAsync();
+                    PowerPlans.Clear();
+                    foreach (var p in plans) PowerPlans.Add(p);
+                    SelectedPowerPlan = plans.FirstOrDefault(p => p.Active);
+                }
+                catch (Exception ex) { Status += $"（刷新电源计划失败：{ex.Message}）"; }
             }
         }
         finally
@@ -243,9 +294,25 @@ public sealed partial class OptimizeViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            var (_, message) = await _s.SystemTweaks.SetHibernateAsync(!turningOff);
-            Status = message;
-            await RefreshAsync();
+            bool done;
+            string message = "";
+            try
+            {
+                (_, message) = await _s.SystemTweaks.SetHibernateAsync(!turningOff);
+                Status = message;
+                done = true;
+            }
+            catch (Exception ex)
+            {
+                Status = $"休眠设置失败：{ex.Message}";
+                done = false;
+            }
+            // 休眠设置已经生效：刷新失败不能把它报成"设置失败"，也不能把成功消息盖掉
+            if (done)
+            {
+                var error = await ReloadAsync();
+                Status = error is null ? message + " 状态已刷新。" : message + $"（刷新状态失败：{error}）";
+            }
         }
         finally
         {
@@ -266,6 +333,10 @@ public sealed partial class OptimizeViewModel : ObservableObject
             var r = await _s.SystemTweaks.RunNetworkFixAsync(fix);
             NetworkOutput = r.Output;
             Status = r.Success ? $"{title} 完成。" + (reboot ? "请重启电脑。" : "") : $"{title} 失败（退出码 {r.ExitCode}）。";
+        }
+        catch (Exception ex)
+        {
+            Status = $"{title} 出错：{ex.Message}";
         }
         finally
         {

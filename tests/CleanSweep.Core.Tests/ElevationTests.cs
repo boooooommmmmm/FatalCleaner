@@ -201,6 +201,8 @@ public sealed class ElevationTests : IDisposable
         var sec = server.BuildSecurity();
         var rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<PipeAccessRule>().ToList();
         Assert.Contains(rules, r => r.IdentityReference is SecurityIdentifier s && s.IsWellKnown(WellKnownSidType.NetworkSid) && r.AccessControlType == System.Security.AccessControl.AccessControlType.Deny);
+        // 显式拒绝必须排在所有允许之前才有效；PipeSecurity 会自动保持这个顺序，这里把它锁住
+        Assert.Equal(System.Security.AccessControl.AccessControlType.Deny, rules[0].AccessControlType);
         Assert.DoesNotContain(rules, r => r.IdentityReference is SecurityIdentifier s && (s.IsWellKnown(WellKnownSidType.WorldSid) || s.IsWellKnown(WellKnownSidType.AuthenticatedUserSid)) && r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow);
         Assert.Contains(rules, r => r.IdentityReference is SecurityIdentifier s && s.Value == MySid);
     }
