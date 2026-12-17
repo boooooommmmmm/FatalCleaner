@@ -413,12 +413,53 @@
       "category": "app",
       "detect": {
         "anyOf": [
-          { "registry": "HKCU\\Software\\Tencent\\WeChat" }
+          { "registry": "HKCU\\Software\\Tencent\\WeChat" },
+          { "registry": "HKCU\\Software\\Tencent\\Weixin" },
+          { "registry": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Weixin" }
         ]
       },
       "targets": [
         { "path": "%UserProfile%\\Documents\\WeChat Files\\*\\FileStorage\\Cache", "pattern": "*", "recurse": true, "risk": "confirm", "when": "installed", "description": "聊天图片与文件的缩略图 / 预览缓存，清理后需重新加载" },
-        { "path": "%UserProfile%\\Documents\\WeChat Files\\*\\FileStorage\\Temp", "pattern": "*", "recurse": true, "risk": "confirm", "when": "installed", "description": "微信临时文件", "minAgeDays": 1}
+        { "path": "%UserProfile%\\Documents\\WeChat Files\\*\\FileStorage\\Temp", "pattern": "*", "recurse": true, "risk": "confirm", "when": "installed", "description": "微信临时文件", "minAgeDays": 1},
+        { "path": "%AppData%\\Tencent\\xwechat\\log", "pattern": "*.xlog", "recurse": true, "risk": "confirm", "when": "installed", "description": "微信 4.x 运行日志（.xlog），聊天记录与文件不受影响；删除后无法用于排查问题", "minAgeDays": 7 }
+      ]
+    },
+    {
+      "id": "tencent.wemeet",
+      "app": "腾讯会议",
+      "publisher": "Tencent",
+      "category": "app",
+      "detect": {
+        "anyOf": [
+          { "registry": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\WeMeet" },
+          { "registry": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\WeMeet" }
+        ]
+      },
+      "targets": [
+        { "path": "%AppData%\\Tencent\\WeMeet\\Global\\Logs", "pattern": "*.log;*.xlog", "recurse": true, "risk": "confirm", "when": "installed", "description": "运行日志（.log / .xlog）；删除后无法用于排查问题", "minAgeDays": 7 }
+      ]
+    },
+    {
+      "id": "bytedance.feishu",
+      "app": "飞书",
+      "publisher": "Beijing Feishu Technology Co., Ltd.",
+      "category": "app",
+      "detect": {
+        "anyOf": [
+          { "registry": "HKCU\\Software\\Feishu" },
+          { "file": "%LocalAppData%\\Feishu\\Feishu.exe" }
+        ]
+      },
+      "targets": [
+        { "path": "%AppData%\\LarkShell\\aha\\users\\*\\profile_main\\Cache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "内置页面缓存（Chromium 缓存）" },
+        { "path": "%AppData%\\LarkShell\\aha\\users\\*\\profile_main\\Code Cache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "内置页面脚本编译缓存" },
+        { "path": "%AppData%\\LarkShell\\aha\\users\\*\\profile_main\\GPUCache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "内置页面 GPU 着色器缓存" },
+        { "path": "%AppData%\\LarkShell\\aha\\users\\*\\profile_explorer\\Cache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "内置浏览器页面缓存（Chromium 缓存）" },
+        { "path": "%AppData%\\LarkShell\\aha\\users\\*\\profile_explorer\\Code Cache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "内置浏览器脚本编译缓存" },
+        { "path": "%AppData%\\LarkShell\\aha\\users\\*\\profile_explorer\\GPUCache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "内置浏览器 GPU 着色器缓存" },
+        { "path": "%AppData%\\LarkShell\\CodeCache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "脚本编译缓存" },
+        { "path": "%AppData%\\LarkShell\\GrShaderCache", "pattern": "*", "recurse": true, "risk": "safe", "when": "installed", "description": "图形着色器缓存" },
+        { "path": "%AppData%\\LarkShell\\sdk_storage\\log", "pattern": "*.alaudalog;*.log", "recurse": true, "risk": "confirm", "when": "installed", "description": "运行日志（.alaudalog / .log）；删除后无法用于排查问题", "minAgeDays": 7 }
       ]
     },
     {

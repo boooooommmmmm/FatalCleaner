@@ -41,7 +41,8 @@ public sealed class DataCoverageTests : IDisposable
 
         var fpPaths = new HashSet<string>(fps.Fingerprints.SelectMany(f => f.RawPaths), StringComparer.OrdinalIgnoreCase);
         var newRuleIds = new[] { "slack", "zoom", "telegram.desktop", "notion", "obsidian", "postman", "figma", "cursor", "epic.games-launcher", "obs.studio", "netease.cloudmusic",
-            "opera.browser", "opera.gx", "vivaldi.browser", "chromium.browser", "qihoo.360chrome", "qihoo.360se", "tencent.qqbrowser" };
+            "opera.browser", "opera.gx", "vivaldi.browser", "chromium.browser", "qihoo.360chrome", "qihoo.360se", "tencent.qqbrowser",
+            "bytedance.feishu", "tencent.wemeet", "tencent.wechat" };
         foreach (var id in newRuleIds)
         {
             var rule = Assert.Single(rules, x => x.Id == id);

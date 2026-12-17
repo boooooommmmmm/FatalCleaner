@@ -116,6 +116,9 @@ public sealed class RuleScanner : IScanner
                 var verdict = ctx.Guard.Check(expandedPath);
                 if (!verdict.Allowed) return null;
 
+                // 路径经过目录联接（例如用户把整个应用数据目录迁到了别的盘）：执行阶段会逐个拒绝，扫描阶段就不列出来
+                if (verdict.FullPath is not { } fullPath || PassesThroughReparsePoint(fullPath)) return null;
+
                 var cutoff = target.MinAgeDays > 0 ? DateTime.UtcNow.AddDays(-target.MinAgeDays) : (DateTime?)null;
                 List<FileEntry> files;
 
@@ -172,6 +175,7 @@ public sealed class RuleScanner : IScanner
 
                 var verdict = ctx.Guard.Check(expandedPath);
                 if (!verdict.Allowed) return null;
+                if (verdict.FullPath is not { } fullPath || PassesThroughReparsePoint(fullPath)) return null;
 
                 var (size, count, last, fingerprint) = ctx.Guard.FingerprintDirectory(expandedPath, ct);
 
@@ -235,6 +239,13 @@ public sealed class RuleScanner : IScanner
     }
 
     private static bool PathGuardIsReparse(string path) => Safety.PathGuard.IsReparsePoint(path);
+
+    /// <summary>从卷根到目标路径之间是否有任何一级是重解析点。隔离区移动前会做同样的核对，不满足时扫描阶段就不生成条目。</summary>
+    private static bool PassesThroughReparsePoint(string path)
+    {
+        var root = Path.GetPathRoot(path);
+        return !string.IsNullOrEmpty(root) && Safety.PathGuard.AnyAncestorIsReparsePoint(path, root);
+    }
 
     public static string MakeId(params string[] parts)
     {
